@@ -447,6 +447,7 @@ enum {
 #define EXP_STORE_SLOT_ZTERM 8   /* ZIP/1500's console (zterm_session.c); not for keywords.c */
 #define EXP_STORE_SLOT_CHANNELS 9 /* SDOPEN channels across POWMAN (monitor.c); not for keywords.c */
 #define EXP_STORE_SLOT_FL 10      /* the FL store (fl_store.c); not for keywords.c -- EXP_COMMAND_FL_* */
+#define EXP_STORE_SLOT_STBANKS 11 /* STSAVE ALL's other four banks, 16K each (2026-11-19, internal card only) */
 
 /* BLE (2026-09-27) -- the PC-1500 Link, BLE_PROTOCOL.md. Used only by
  * keywords.c itself, not the ROM. Data at EXP_BUFFER_START_ABS (offset 0);
@@ -848,6 +849,34 @@ enum {
 #define EXP_COMMAND_ROMRPLC_STAGE 0x8E
 #define EXP_COMMAND_ROMRPLC_STAGE_NEXT 0x8F
 #define EXP_COMMAND_ROMRPLC_STAGE_CHECK 0x90
+
+/* ECUPDATE (2026-11-19): new firmware from an update file on the SD card
+ * (fw_update.h). Nested, from keywords.c, a step at a time:
+ * FW_OPEN: [len_hi][len_lo][name] -- the file opened and its header read.
+ *   SUCCESS: [board][version, 8 bytes NUL-padded][image length, 4 BE].
+ * FW_STAGE: the next 16K of the image from the file into a free stretch of
+ *   the MCU's own flash, above the running image and below the log ring.
+ *   SUCCESS: [finished][bytes staged, 4 BE][image length, 4 BE]; finished
+ *   once the whole image is there and both what was read and what is now
+ *   in flash match the header's CRC-32.
+ * FW_INSTALL: with the image staged, the module ROM back on the MCU and the
+ *   ROM waiting in REBOOT: the staged image copied over the running one
+ *   from RAM, SUCCESS, and the MCU restarts into it.
+ * FW_CANCEL: the file closed, anything staged forgotten.
+ * ERROR from any of them: [EXP_FW_ERR_*] (FW_BOARD: then the file's board). */
+#define EXP_COMMAND_FW_OPEN 0x91
+#define EXP_COMMAND_FW_STAGE 0x92
+#define EXP_COMMAND_FW_INSTALL 0x93
+#define EXP_COMMAND_FW_CANCEL 0x94
+#define EXP_FW_ERR_OPEN 1   /* no such file */
+#define EXP_FW_ERR_NOT_FW 2 /* not an update file: header, or its length */
+#define EXP_FW_ERR_BOARD 3  /* for another board */
+#define EXP_FW_ERR_SIZE 4   /* too big for this board's flash */
+#define EXP_FW_ERR_ROOM 5   /* no room to stage it (MCONF LOGSIZE) */
+#define EXP_FW_ERR_READ 6   /* an SD read failed */
+#define EXP_FW_ERR_CRC 7    /* the image isn't what the header says */
+#define EXP_FW_ERR_FLASH 8  /* the MCU's flash wouldn't take it */
+#define EXP_FW_ERR_STATE 9  /* no file open, or nothing staged */
 #define EXP_ROMRPLC_STAGE_BEGIN 0
 #define EXP_ROMRPLC_STAGE_END 1
 

@@ -79,6 +79,10 @@ void hist_ui_key(hist_ui_t *u, uint8_t key, uint32_t now_ms);
 void hist_ui_break(hist_ui_t *u);
 /* The 26 characters to show, space-padded. */
 void hist_ui_render(const hist_ui_t *u, char out[HIST_WIDTH]);
+/* The same in full, not cut at 26 or padded (the Screen pane's, 2026-11-19):
+ * its length. */
+#define HIST_TEXT_MAX (HIST_QUERY_MAX + 8 + HIST_LINE_MAX)
+size_t hist_ui_text(const hist_ui_t *u, char out[HIST_TEXT_MAX]);
 /* The command the result is about (EDIT/RUN), or NULL. */
 const hist_entry_t *hist_ui_selected(const hist_ui_t *u);
 static inline hist_result_t hist_ui_result(const hist_ui_t *u) { return u->result; }

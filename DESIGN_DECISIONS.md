@@ -453,3 +453,67 @@ sleep. STAGEMCU stays as it was: the MCU serves it, and never sleeps.
 - FILE_GET returns the file's size, as OFFER_GET does, for the total.
 - BREAK during the copy abandons the transfer; BLGET then removes the
   part-file, as it now does when a transfer fails.
+
+## STSAVE ALL: the card's banks too (2026-11-19)
+
+- **An option, the board owner's choice**: plain `STSAVE` keeps 0000H-7FFFH
+  as before; `STSAVE ALL`, on the card, adds the four banks besides the
+  one in 0000H-3FFFH and each bank's BASIC pointers. `STLOAD` restores
+  whichever kind the save is (a flag in its header), so it needs no option.
+- **Their own 64K store** (`EXP_STORE_SLOT_STBANKS`, card only): the store
+  commands' 16-bit offsets can't reach past 64K in one slot. It sits below
+  the FL store; the log ring moved down 64K, which the card's 2 MB has
+  room for (ECUPDATE's staging still fits).
+- **Through the LH5801**, as all of STSAVE: the MCU can't read the SRAM,
+  so each bank is switched into 0000H-3FFFH and copied 1K at a time, and
+  the bank that was in is put back -- after a failure too. That is 64 more
+  copies each way, so ALL takes about three times as long.
+- `STLOAD` of an ALL save ends with the bank that was in at the save, its
+  0000H-3FFFH written last with the rest of 0000H-7FFFH.
+
+## ECUPDATE: new firmware from the SD card (2026-11-19)
+
+`ECUPDATE "file"` (or `ECUPDATE` alone, to browse) installs new MCU
+firmware from an update file on the card, on all three boards. The board
+owner chose:
+
+- **SD only, no BLE.** Everyone has a card in the module or the card.
+- **A staged copy, not two A/B slots.** The RP2350's boot ROM can run two
+  image slots with a fallback ("try before you buy"), but that needs a
+  partition table flashed over USB once on every board, and every store at
+  the top of flash rechecked against its address translation. Instead the
+  new image goes into free flash first, and only then over the running one.
+  If the power goes during that last copy (a few seconds), the board needs
+  BOOTSEL over USB, as every update does today; that small risk was
+  accepted.
+- **Its own file format** (`RP2350/fw_update.h`): a 64-byte header (board,
+  version, the image's length and CRC-32, the header's own CRC-32), then
+  the build's `.bin`. A `.uf2` has neither a board nor a whole-file check,
+  and the three boards each need their own image. The build writes
+  `ECCARD.ECU`, `ECPICO2W.ECU` or `ECPLUSW.ECU` next to the `.uf2`
+  (`RP2350/tools/make_ecu.py`); the version is the one ECVER shows, read
+  from rom.asm, so there is one place to change it.
+- **The file says what it is before anything happens**: "CARD FW 0.19.
+  PROCEED?", and anything but Y cancels. A file for another board is
+  refused ("ECUPDATE: FOR PICO 2 W").
+
+How it runs:
+
+1. **Stage**, 16 KB per keyword step with "ECUPDATE: n/size" between (the
+   command watchdog, as BLGET's steps). The copy goes above both the
+   running image and the new one's end, and below the log ring; the
+   stores above it are never touched. A too-big MCONF LOGSIZE can leave
+   no room ("ECUPDATE: LOGSIZE TOO BIG"). BREAK stops it, harmlessly.
+   Over the dongle's SD bridge (~12 KB/s) an 850 KB image takes 1-2
+   minutes; the bridge only makes it slow, since a read error stops the
+   staging with the running firmware untouched.
+2. **Check**: what was read and what now sits in flash, each against the
+   header's CRC-32.
+3. **Install**, while the ROM waits in REBOOT with interrupts off, as for
+   ECINIT: the module ROM back on the MCU, an MCU-served ROMRPLC base ROM
+   switched off (a STAGERAM one needs no MCU and stays), then a copier
+   running from RAM -- core0 parked by flash_safe_execute's lockout --
+   copies the staged image over the running one a 64K block at a time,
+   checks each, writes the ROM's SUCCESS itself and restarts the chip. It
+   never returns to flash code. The PC-1500 resets and the new firmware
+   serves its own module ROM (AUTOSTAGE re-stages it).

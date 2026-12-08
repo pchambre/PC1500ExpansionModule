@@ -195,6 +195,26 @@ void hist_ui_render(const hist_ui_t *u, char out[HIST_WIDTH]) {
     for (uint8_t i = 0; e && i < e->len && n < HIST_WIDTH; i++) out[n++] = e->text[i];
 }
 
+size_t hist_ui_text(const hist_ui_t *u, char out[HIST_TEXT_MAX]) {
+    const hist_entry_t *e = hist_get(u->h, u->back);
+    size_t n = 0;
+    if (u->search) { /* "PRI> PRINT A*2", as hist_ui_render() */
+        memcpy(out, u->query, u->qlen);
+        n = u->qlen;
+        out[n++] = '>';
+        out[n++] = ' ';
+        if (!e) {
+            memcpy(out + n, "(NONE)", 6);
+            return n + 6;
+        }
+    }
+    if (e) {
+        memcpy(out + n, e->text, e->len);
+        n += e->len;
+    }
+    return n;
+}
+
 const hist_entry_t *hist_ui_selected(const hist_ui_t *u) {
     return u->result == HIST_UI_EDIT || u->result == HIST_UI_RUN ? hist_get(u->h, u->back) : NULL;
 }

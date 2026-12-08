@@ -95,6 +95,7 @@ set(FW_COMMON_SOURCES
     mcu_config.c
     mcu_store.c
     romrplc.c           # ROMRPLC's image slot (2026-10-16; does anything on the card only)
+    fw_update.c         # ECUPDATE's update file (2026-11-19): portable
     plotter.c
     basic_xlate.c
     link_secure.c       # the Link's authentication (2026-10-03, BLE_PROTOCOL.md sec.7)
@@ -291,6 +292,24 @@ if(PC1500_TARGET STREQUAL "plusw")
 endif()
 
 pico_add_extra_outputs(${FW_TARGET})
+
+# ECUPDATE's update file (2026-11-19, fw_update.h): the .bin with a header
+# carrying the board and the ECVER version -- ECCARD.ECU, ECPICO2W.ECU or
+# ECPLUSW.ECU next to the .uf2, to copy onto the SD card.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(PC1500_TARGET STREQUAL "card")
+    set(ECU_BOARD card)
+elseif(PC1500_TARGET STREQUAL "plusw")
+    set(ECU_BOARD plusw)
+else()
+    set(ECU_BOARD pico2w)
+endif()
+string(TOUPPER "EC${ECU_BOARD}.ECU" ECU_NAME)
+add_custom_command(TARGET ${FW_TARGET} POST_BUILD
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/make_ecu.py
+            $<TARGET_FILE_DIR:${FW_TARGET}>/${FW_TARGET}.bin ${ECU_BOARD}
+            ${ROM_IMAGE_DIR}/rom.asm $<TARGET_FILE_DIR:${FW_TARGET}>/${ECU_NAME}
+    VERBATIM)
 
 # ---- Standalone SD-bridge bring-up/test firmware -- separate image,
 # deliberately independent of the PC-1500 bus loop (no board_pins.h bus

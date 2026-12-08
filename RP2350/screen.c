@@ -359,9 +359,14 @@ void screen_watch_write(uint16_t addr, uint8_t data) {
     } else if (addr == 0x7880u) {
         /* ENTER: the line settles (tokenized) while still typing, the
          * mode changes after -- report it again as entered. */
+        bool was_typing = g_mode == MODE_TYPING || g_mode == MODE_EDITING;
         if (data != g_mode) mark_dirty(&g_line_dirty, R_LINE);
         if (data == MODE_MESSAGE) g_msg_pending = true;
         g_mode = data;
+        /* ...and at once, not after SETTLE_US (2026-11-19): a C program's
+         * next prompt (the LH5801 library's lcdEditBegin()) comes within
+         * microseconds of its ENTER, and would replace the line unseen. */
+        if (was_typing && data != MODE_TYPING && data != MODE_EDITING && g_line_dirty) report();
     } else if (addr == 0x764Eu || addr == 0x764Fu) {
         if (!g_muted && g_on) {
             g_status[addr - 0x764Eu] = data;

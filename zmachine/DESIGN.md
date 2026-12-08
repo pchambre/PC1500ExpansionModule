@@ -38,14 +38,24 @@ What makes this port different from Infocom's:
 | ZBASE .. ZBASE + dynamic | dynamic memory, resident (Zork I: 2C12H bytes = 45 pages) |
 | next pages .. 4EFFH | 256-byte swap pages for everything above dynamic memory, LRU (Zork I: 33) |
 | 4D00H .. 4EFFH | ZIP's start-up code (`LOADORG`, `INIT`: the RESUME question, the GAME FILE prompt), run once; swap pages afterwards, so it costs none |
-| 4F00H .. 67FFH | the interpreter (`ZIPORG`; 6.2K -- 5000H until the resume, 2026-11-17, one swap page fewer; 5500H, 4.8K, 39 swap pages before SAVE/RESTORE/VERIFY and the power-cycle revive) |
+| 4F00H .. 67FFH | the interpreter (`ZIPORG`; its first 15 bytes `GLYPHS`, ROM1's user font for ' [ ] -- see below; 6.2K -- 5000H until the resume, 2026-11-17, one swap page fewer; 5500H, 4.8K, 39 swap pages before SAVE/RESTORE/VERIFY and the power-cycle revive) |
 | 6880H .. 68FFH | its variables (`V`) |
 | 6900H .. 69FFH | the swap slots' ages and Z pages (64 slots at most) |
 | 6A00H .. 6CFFH | the Z-stack (768 bytes; 1K until 2026-11-02) |
 | 6D00H .. 6D31H | the story's full path (`STORY`: length, up to 40 characters), and REVIVE's two bytes |
 | 6D32H .. 6D36H | the resume's record: the sum (`RSUM`), 5AH when it's sealed (`RFLAG`), "a BREAK now leaves it resumable" (`RDACT`), sread's place (`RYL`) |
 | 6D40H .. 6DB7H | the output buffer (`OUTBUF`), and the save file's name in it |
+| 6DC0H .. 6DD9H | the LCD line as drawn (`LCDBUF`, `SHOWLN`) |
 | 6E00H .. 6FFFH | the page table: per Z page, its RAM page or 0 |
+
+- ROM1 has no ' [ ] (27H is a box, 5BH a square root, 5DH pi). SHOWLN
+  (2026-12-02) copies the console's LCD line to `LCDBUF` with them as
+  codes 80H-82H (anything else from 80H up as ?) and draws it with ROM1's
+  user font -- 785DH = 00H, 785EH = 4FH, so code 80H+c is at 4F00H + 5c --
+  putting 785DH/785EH back right after. Only the drawing changes: the
+  console's text, the transcript and the mirror keep plain ASCII. ZIP has
+  its own glyphs rather than the module ROM's TERM ones at 9FF0H, which
+  aren't a documented interface. `GLYPHS` must stay at a page's start.
 
 - A Z-address below the end of dynamic memory is ZBASE + the address. For
   the page-number byte that's one add.

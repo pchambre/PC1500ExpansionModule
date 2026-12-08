@@ -1227,6 +1227,10 @@ ECVER_TABLE_ENTRY:
 	.ascii "ECINIT"            ; defaults (keywords.c). Bit 4 clear: reached by
 	.dw 0xE183                 ; the skip-scan from ECVER, which differs at the
 	.dw KW_START               ; 3rd letter
+	.db 0xC8                   ; ECUPDATE (2026-11-19): new firmware from an
+	.ascii "ECUPDATE"          ; update file on the card (keywords.c). Bit 4
+	.dw 0xE1E2                 ; clear, as ECINIT's: reached by the skip-scan
+	.dw KW_START               ; (it differs from ECVER at the 3rd letter)
 
 	; MLOG -- own first-letter index slot ('M', same pattern as ECVER's
 	; own 'E'). Named MLOG, not LOG -- LOG collides with
@@ -1745,7 +1749,7 @@ ECVER_ROUTINE:
 	sjp KEYSCAN_WAIT
 	vej 0xE2
 ECVER_MSG:
-	.ascii "LH5801 Expansion Card 0.18"   ; exactly 26: a full line
+	.ascii "LH5801 Expansion Card 0.19"   ; exactly 26: a full line
 
 ; ---------------------------------------------------------------------
 ; FNCLR -- zeroes the function-key (reserve) definitions: the 195 bytes

@@ -72,6 +72,8 @@
 #include "hardware/powman.h"
 #include "hardware/watchdog.h"
 #include "hardware/structs/scb.h"
+#include "hardware/structs/psm.h"
+#include "hardware/structs/timer.h"
 
 #include "ff.h"
 #include "board_pins.h"
@@ -104,6 +106,7 @@
 #include "hardware/flash.h"
 #include "pico/flash.h"
 #include "romrplc.h"
+#include "fw_update.h"
 #include "debug_fwd.h"
 #include "screen.h"
 #include "screen_watch.h"
@@ -267,12 +270,216 @@ static bool FactoryReset(void) {
 #endif
         ok &= mcu_store_erase(slot);
     }
+#ifdef PC1500_TARGET_CARD
+    ok &= mcu_store_erase(EXP_STORE_SLOT_STBANKS); /* STSAVE ALL's banks */
+#endif
     ok &= EraseFlash(FLASH_BTSTACK_OFFSET, FLASH_BTSTACK_SIZE);
     uint32_t log_len = (uint32_t)mcu_log_max_size_kb() * 1024u;
     ok &= EraseFlash(FLASH_LOG_TOP - log_len, log_len);
     ok &= EraseFlash(FLASH_CONFIG_OFFSET, FLASH_SECTOR_SIZE); /* last: the log's size came from it */
     g_reboot_requested = true;
     return ok;
+}
+
+/* ---- ECUPDATE (2026-11-19): new firmware from an update file on the SD
+ * card (fw_update.h, pc_exp.h EXP_COMMAND_FW_*) ----
+ *
+ * Two phases (DESIGN_DECISIONS.md, "ECUPDATE"). STAGE: the image from the
+ * file into a free stretch of this flash, above the running image and
+ * below the log ring, 16K a keyword step -- slow over the dongle's SD
+ * bridge, and nothing the running firmware needs is touched, so a read
+ * error or a pulled card only stops it. Then both what was read and what
+ * landed in flash are checked against the header's CRC-32. INSTALL: a
+ * copier running from RAM, with core0 parked in RAM (flash_safe_execute's
+ * lockout) and interrupts off, copies the staged image over the running
+ * one -- a few seconds, no SD -- writes the ROM's SUCCESS itself and
+ * restarts the chip. It never returns to flash code: what was there is the
+ * new firmware by then. Power lost during those seconds leaves a board
+ * that only BOOTSEL (USB) brings back, which the board owner accepted. The
+ * stores above the log ring are never touched; the image's own size is
+ * limited so the staged copy fits above it. */
+
+#if defined(PC1500_TARGET_CARD)
+#define FW_BOARD_HERE FW_BOARD_CARD
+#elif defined(PC1500_BOARD_PLUSW)
+#define FW_BOARD_HERE FW_BOARD_PLUSW
+#else
+#define FW_BOARD_HERE FW_BOARD_PICO2W
+#endif
+#define FW_STEP (16u * 1024u) /* a keyword step's worth: ~1.5 s over the dongle's bridge */
+#define FW_BLOCK (16u * FLASH_SECTOR_SIZE)
+
+extern char __flash_binary_end;
+static void StringFromBuffer(uint8_t buf[16][256], uint8_t page, uint8_t start, uint16_t length, char *out);
+static void PrepareFsName(const char *raw, char *out, uint8_t outSize);
+
+static struct {
+    bool open, staged;
+    FIL file;
+    fw_header_t h;
+    uint32_t stage; /* flash offset of the staged copy */
+    uint32_t done;  /* bytes staged */
+    uint32_t crc;   /* of what was read */
+} g_fw;
+static uint8_t g_fw_sector[FLASH_SECTOR_SIZE] __attribute__((aligned(4)));
+static uint32_t g_fw_prog_offset;
+
+static uint32_t FwRoundUp(uint32_t n) { return (n + FLASH_SECTOR_SIZE - 1) & ~(uint32_t)(FLASH_SECTOR_SIZE - 1); }
+
+static void FwClose(void) {
+    if (g_fw.open) f_close(&g_fw.file);
+    g_fw.open = g_fw.staged = false;
+}
+
+static uint8_t FwFail(uint8_t *w, uint8_t why) {
+    FwClose();
+    w[0] = why;
+    return EXP_STATUS_ERROR;
+}
+
+static void FwPut32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static uint8_t FwOpen(uint8_t buf[16][256]) {
+    uint8_t *w = &buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS];
+    uint16_t nameLen = (uint16_t)(w[0] * 256 + w[1]);
+    char name[EXP_PATH_ARG_LEN + 1], fsName[EXP_PATH_ARG_LEN + 1];
+    uint8_t h[FW_HEADER_SIZE];
+    UINT got = 0;
+    FwClose();
+    if (nameLen == 0 || nameLen > EXP_PATH_ARG_LEN) return FwFail(w, EXP_FW_ERR_OPEN);
+    StringFromBuffer(buf, EXP_BUFFER_START_PAGE, EXP_BUFFER_START_ADDRESS + 2, nameLen, name);
+    PrepareFsName(name, fsName, sizeof fsName);
+    if (f_open(&g_fw.file, fsName, FA_READ) != FR_OK) return FwFail(w, EXP_FW_ERR_OPEN);
+    g_fw.open = true;
+    if (f_read(&g_fw.file, h, sizeof h, &got) != FR_OK) return FwFail(w, EXP_FW_ERR_READ);
+    if (got != sizeof h || !fw_header_parse(h, &g_fw.h) ||
+        f_size(&g_fw.file) != (FSIZE_t)FW_HEADER_SIZE + g_fw.h.image_len)
+        return FwFail(w, EXP_FW_ERR_NOT_FW);
+    if (g_fw.h.board != FW_BOARD_HERE) {
+        w[1] = g_fw.h.board;
+        return FwFail(w, EXP_FW_ERR_BOARD);
+    }
+    /* The staged copy: above both the running image and where the new one
+     * will end (the copy must not overwrite what it hasn't read yet), and
+     * below the log ring. */
+    uint32_t len = FwRoundUp(g_fw.h.image_len);
+    uint32_t running = FwRoundUp((uint32_t)((uintptr_t)&__flash_binary_end - XIP_BASE));
+    uint32_t log_kb = mcu_config_get(MCU_CONFIG_LOGSIZE), max_kb = mcu_log_max_size_kb();
+    uint32_t log_bottom = FLASH_LOG_TOP - (log_kb < max_kb ? log_kb : max_kb) * 1024u;
+    uint32_t base = running > len ? running : len;
+    if (2u * len > FLASH_LOG_TOP) return FwFail(w, EXP_FW_ERR_SIZE);
+    if (base + len > log_bottom) return FwFail(w, EXP_FW_ERR_ROOM);
+    g_fw.stage = base;
+    g_fw.done = 0;
+    g_fw.crc = 0;
+    w[0] = g_fw.h.board;
+    memset(w + 1, 0, FW_VERSION_LEN);
+    memcpy(w + 1, g_fw.h.version, strlen(g_fw.h.version));
+    FwPut32(w + 9, g_fw.h.image_len);
+    return EXP_STATUS_SUCCESS;
+}
+
+static void FwProgramCallback(void *param) {
+    (void)param;
+    flash_range_erase(g_fw_prog_offset, FLASH_SECTOR_SIZE);
+    flash_range_program(g_fw_prog_offset, g_fw_sector, FLASH_SECTOR_SIZE);
+}
+
+static uint8_t FwStage(uint8_t buf[16][256]) {
+    uint8_t *w = &buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS];
+    uint32_t len = g_fw.h.image_len;
+    if (!g_fw.open) return FwFail(w, EXP_FW_ERR_STATE);
+    uint32_t end = len - g_fw.done > FW_STEP ? g_fw.done + FW_STEP : len;
+    while (g_fw.done < end) {
+        uint32_t n = len - g_fw.done < FLASH_SECTOR_SIZE ? len - g_fw.done : FLASH_SECTOR_SIZE;
+        UINT got = 0;
+        if (f_read(&g_fw.file, g_fw_sector, n, &got) != FR_OK || got != n) return FwFail(w, EXP_FW_ERR_READ);
+        g_fw.crc = fw_crc32(g_fw.crc, g_fw_sector, n);
+        memset(g_fw_sector + n, 0xFF, FLASH_SECTOR_SIZE - n);
+        g_fw_prog_offset = g_fw.stage + g_fw.done;
+        if (flash_safe_execute(FwProgramCallback, NULL, 4000) != PICO_OK) return FwFail(w, EXP_FW_ERR_FLASH);
+        g_fw.done += n;
+    }
+    bool finished = g_fw.done == len;
+    if (finished) {
+        f_close(&g_fw.file);
+        g_fw.open = false;
+        if (g_fw.crc != g_fw.h.image_crc ||
+            fw_crc32(0, (const void *)(XIP_BASE + g_fw.stage), len) != g_fw.h.image_crc)
+            return FwFail(w, EXP_FW_ERR_CRC);
+        g_fw.staged = true;
+    }
+    w[0] = finished;
+    FwPut32(w + 1, g_fw.done);
+    FwPut32(w + 5, len);
+    return EXP_STATUS_SUCCESS;
+}
+
+/* The copier: RAM only, from here to the restart. Each 64K block is erased,
+ * then filled from the staged copy a sector at a time through a RAM buffer
+ * and checked, up to three times. flash_range_erase/_program run from RAM
+ * and give XIP back each time, so the staged copy is read through XIP. */
+static void __no_inline_not_in_flash_func(FwInstallCopy)(void *param) {
+    (void)param;
+    const uint32_t len = g_fw.h.image_len, stage = g_fw.stage;
+    for (uint32_t block = 0; block < len; block += FW_BLOCK) {
+        /* (no FwRoundUp(): it may not be inlined, and nothing here may run from flash) */
+        uint32_t block_len = len - block < FW_BLOCK
+                                 ? ((len - block + FLASH_SECTOR_SIZE - 1) & ~(uint32_t)(FLASH_SECTOR_SIZE - 1))
+                                 : FW_BLOCK;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            bool same = true;
+            flash_range_erase(block, block_len);
+            for (uint32_t s = 0; s < block_len; s += FLASH_SECTOR_SIZE) {
+                const volatile uint8_t *src = (const volatile uint8_t *)(XIP_BASE + stage + block + s);
+                for (uint32_t i = 0; i < FLASH_SECTOR_SIZE; i++) g_fw_sector[i] = src[i];
+                flash_range_program(block + s, g_fw_sector, FLASH_SECTOR_SIZE);
+                const volatile uint8_t *dst = (const volatile uint8_t *)(XIP_BASE + block + s);
+                for (uint32_t i = 0; i < FLASH_SECTOR_SIZE; i++)
+                    if (dst[i] != g_fw_sector[i]) same = false;
+            }
+            if (same) break;
+        }
+    }
+    /* The keyword's CONTINUE answered (the ROM waits in REBOOT for it, then
+     * resets the PC-1500), time for it to leave the module's pages, as
+     * ECINIT's restart gives it, then the restart: everything but the
+     * oscillators, as watchdog_reboot() does. */
+    buffer[EXP_INSTRUCTION_PAGE][EXP_INSTRUCTION_ADDRESS] = EXP_STATUS_SUCCESS;
+    __dsb();
+    uint32_t t0 = timer_hw->timerawl;
+    while (timer_hw->timerawl - t0 < 100000u) {
+    }
+    watchdog_hw->scratch[4] = 0;
+    psm_hw->wdsel = PSM_WDSEL_BITS & ~(PSM_WDSEL_ROSC_BITS | PSM_WDSEL_XOSC_BITS);
+    watchdog_hw->ctrl = WATCHDOG_CTRL_TRIGGER_BITS;
+    for (;;) {
+    }
+}
+
+static uint8_t FwInstall(uint8_t buf[16][256]) {
+    uint8_t *w = &buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS];
+    if (!g_fw.staged) return FwFail(w, EXP_FW_ERR_STATE);
+    if (fw_crc32(0, (const void *)(XIP_BASE + g_fw.stage), g_fw.h.image_len) != g_fw.h.image_crc)
+        return FwFail(w, EXP_FW_ERR_CRC);
+#ifdef PC1500_TARGET_CARD
+    /* A base ROM the MCU serves goes with the restart: the PC-1500's own
+     * then, as ECINIT does. A STAGERAM one needs no MCU and stays. */
+    if (g_romrplc_active) {
+        SetBaseRom(BASEROM_OWN);
+        g_romrplc_active = false;
+    }
+#endif
+    char msg[32];
+    snprintf(msg, sizeof msg, "ECUPDATE: installing %s", g_fw.h.version);
+    mcu_log_info(msg);
+    flash_safe_execute(FwInstallCopy, NULL, 4000); /* back only if core0 couldn't be parked */
+    return FwFail(w, EXP_FW_ERR_FLASH);
 }
 
 void monitor_init_buffer(void) {
@@ -2458,8 +2665,9 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
             uint32_t len = (uint32_t)((p[3] << 8) | p[4]);
             bool ok = false;
             if (len > EXP_MAX_TRANSFER_LEN * 2) len = 0; /* the window's payload area */
-            if (p[0] > EXP_STORE_SLOT_STATE) {
-                /* the Link's keys (slot 2) never reach the PC-1500's side */
+            if (p[0] > EXP_STORE_SLOT_STATE && p[0] != EXP_STORE_SLOT_STBANKS) {
+                /* the Link's keys (slot 2) never reach the PC-1500's side;
+                 * STSAVE ALL's banks do (none on the dongle: mcu_store says no) */
             } else if (req == EXP_COMMAND_STORE_ERASE) ok = mcu_store_erase(p[0]);
             else if (len == 0) ok = false;
             else if (req == EXP_COMMAND_STORE_WRITE) ok = mcu_store_write(p[0], offset, data, len);
@@ -2796,6 +3004,14 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
             break;
         case EXP_COMMAND_FACTORY_RESET:
             WriteStatus(buf, FactoryReset() ? EXP_STATUS_SUCCESS : EXP_STATUS_ERROR);
+            break;
+        /* ECUPDATE (nested, from keywords.c, 2026-11-19) -- see FwOpen() */
+        case EXP_COMMAND_FW_OPEN: WriteStatus(buf, FwOpen(buf)); break;
+        case EXP_COMMAND_FW_STAGE: WriteStatus(buf, FwStage(buf)); break;
+        case EXP_COMMAND_FW_INSTALL: WriteStatus(buf, FwInstall(buf)); break;
+        case EXP_COMMAND_FW_CANCEL:
+            FwClose();
+            WriteStatus(buf, EXP_STATUS_SUCCESS);
             break;
         case EXP_COMMAND_WIFI_SCAN:
         case EXP_COMMAND_WIFI_CONNECT:

@@ -61,6 +61,15 @@ KEYOFF   = 0x0F          ; its code for the OFF key
 ; the next key. The same in every ROM revision (A01 and A04 compared).
 PWROFF   = 0xE33F
 DISP26   = 0xED3B        ; DISP_N_CHARS0: U = text, XL = count
+; ROM1's user font: with 785DH = 00H (its bit 7 = PV, the rest must be 0)
+; DISP26 draws a code 80H+c from page (785EH) + 5c, five dot columns, bit 0
+; the top row; 785DH is FFH (none) otherwise. SHOWLN uses it for the
+; characters ROM1 lacks: 27H is a box there, 5BH a square root, 5DH pi.
+UFONT    = 0x785D
+UFPAGE   = 0x785E
+GL_LBR   = 0x80          ; [ -- GLYPHS, at ZIPORG: c = 0
+GL_RBR   = 0x81          ; ]
+GL_APOS  = 0x82          ; '
 
 ; ---- memory ----
 ZIPORG   = 0x4F00        ; this code; swap pages end just below it (5000H until the resume, 2026-11-17)
@@ -83,6 +92,7 @@ RSUM     = 0x6D32        ; the sum at the BREAK, 2 bytes
 RFLAG    = 0x6D34        ; 5AH: RSUM is a game left at its input line
 RDACT    = 0x6D35        ; 1 while a BREAK would leave the game resumable
 RYL      = 0x6D36        ; sread's YL: the PC after its operands, in SPAGE
+LCDBUF   = 0x6DC0        ; SHOWLN: the LCD line with ZIP's glyphs, 26 bytes
 PTAB     = 0x6E00        ; per Z page: its RAM page, 0 = not in memory
 
 ARGC   = V+0             ; operands of this instruction
@@ -392,6 +402,13 @@ RSQ:    .db 0, 1                ; PROMPT's W+1: no browsing; W+2: one character
 INITEND:                        ; build.ps1: must not pass ZIPORG
 
         .org ZIPORG
+
+; GLYPHS: the user font's codes 80H-82H (UFPAGE = >ZIPORG, so this must
+; stay at a page's start), in the style of ROM1's own ( and ) -- the same
+; dots as the module ROM's TERM glyphs.
+GLYPHS: .db 0x00,0x7F,0x41,0x41,0x00   ; 80H [
+        .db 0x00,0x41,0x41,0x7F,0x00   ; 81H ]
+        .db 0x00,0x0B,0x07,0x00,0x00   ; 82H ' -- ROM1's comma, at the top
 
 ; =====================================================================
 ; The MCU
@@ -1638,10 +1655,7 @@ KL_ANS: lda (W)                 ; (GETFILE joins here, after FILE)
         bzr KL_SHOW
         rtn
 KL_SHOW: psh y
-        ldi uh,>(W+1)
-        ldi ul,<(W+1)
-        ldi xl,26
-        sjp DISP26
+        sjp SHOWLN
         sjp SDONE
         sjp KEYWAIT
 KL_GOT: bcr KL_NB
@@ -1665,6 +1679,53 @@ KSEND:  ldi a,ZT_KEY
         lda (TMP3)
         sta (W+2)
         jmp ZTSEND
+
+; SHOWLN: the console's LCD line (KEY's answer, W+1, 26 characters) on
+; the LCD, ' [ ] as GLYPHS: a copy in LCDBUF with them swapped in (and
+; anything from 80H up as ?), drawn with the user font, which is put back
+; as it was at once -- nothing to undo after a BREAK or OFF. The console's
+; text, the transcript and the mirror stay plain ASCII.
+SHOWLN: ldi xh,>(W+1)
+        ldi xl,<(W+1)
+        ldi yh,>LCDBUF
+        ldi yl,<LCDBUF
+        ldi ul,26
+1$:     lin x
+        cpi a,0x27
+        bzr 2$
+        ldi a,GL_APOS
+        bch 5$
+2$:     cpi a,0x5B
+        bzr 3$
+        ldi a,GL_LBR
+        bch 5$
+3$:     cpi a,0x5D
+        bzr 4$
+        ldi a,GL_RBR
+        bch 5$
+4$:     cpi a,0x80
+        bcr 5$
+        ldi a,0x3F
+5$:     sin y
+        dec ul
+        bzr 1$
+        lda (UFONT)
+        psh a
+        lda (UFPAGE)
+        psh a
+        ldi a,0x00              ; PV low, as the module
+        sta (UFONT)
+        ldi a,>GLYPHS
+        sta (UFPAGE)
+        ldi uh,>LCDBUF
+        ldi ul,<LCDBUF
+        ldi xl,26
+        sjp DISP26
+        pop a
+        sta (UFPAGE)
+        pop a
+        sta (UFONT)
+        rtn
 
 ; REVIVE: the MCU started afresh (a power cycle) while the game stayed in
 ; RAM: the story reopened from STORY, a new console -- its scrollback

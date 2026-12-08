@@ -114,4 +114,13 @@
 /* The FL store (2026-11-02, fl_store.h): two sectors used in turn. */
 #define FLASH_FL_SIZE (2 * FLASH_SECTOR_SIZE)
 #define FLASH_FL_OFFSET (FLASH_CHANNELS_OFFSET - FLASH_FL_SIZE)
+/* STSAVE ALL (2026-11-19, internal card only): the four banks besides the
+ * one in 0000H-3FFFH, 16K each, in bank order (keywords.c). The log ring
+ * moved down 64K for it. */
+#ifdef PC1500_TARGET_CARD
+#define FLASH_STBANKS_SIZE (16 * FLASH_SECTOR_SIZE)
+#define FLASH_STBANKS_OFFSET (FLASH_FL_OFFSET - FLASH_STBANKS_SIZE)
+#define FLASH_LOG_TOP FLASH_STBANKS_OFFSET /* the log ring ends here */
+#else
 #define FLASH_LOG_TOP FLASH_FL_OFFSET /* the log ring ends here */
+#endif

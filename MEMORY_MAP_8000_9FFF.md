@@ -196,14 +196,14 @@ STAGE copy routine layout, 0x8400-0x8716:
 | 0x8801-0x8809 | Reserved (header padding) |
 | 0x880A-0x881F | `BOOT_SELFCHECK_ENTRY`: the base ROM calls page+0x0A during its boot-time module scan (`STX P`, return address pushed). It holds `jmp STAGE_BOOT_ENTRY`; then, at 0x880E, `KBD_HOOK` (`jmp KBD_ENTRY`, the keyboard driver's fixed address for the base ROM's hook vector at 785BH/785CH -- even, so PV low), and at 0x8811 the four BE addresses the MCU patches into the driver's wait loop (`KBD_LOOP`, `KBD_ANY`, `KBD_SCAN`, `KBD_DISPATCH`); at 0x8819 `BANK_RAW_ENTRY` (`jmp BANK_RAW`, the internal card's bank switch for machine code, below); then padding. The header must stay exactly 32 bytes. |
 | 0x8820-0x8853 | First-letter index, 26 × 2-byte BE pointers (A-Z). Non-zero slots: B → `BANKSUB`, C → `COLOR`, E → `ECVER`, F → `FNCLR`, G → `GRAPH`, L → `LCURSOR`, M → `MLOGMSG`, R → `RLINE`, S → `SDDF`, T → `TAB`, W → `WFSCAN`. |
-| 0x8854-0x8C78 | Keyword table (below), terminator `0xD0` at 0x8C78 |
-| 0x8C79 | `KEYWORD_RETURN`: shared exit for every keyword the MCU ran. Y to the end of the statement, `EC_DONE`, `VEJ E2`. |
-| 0x8CF1 | `ECVER_ROUTINE` and its message |
-| 0x8D18 | `FNCLR_ROUTINE`; `SD_LIST_BLANK` (26 spaces) at 0x8D2A |
-| 0x8D44 | `CE150_E6_ENTRY` (2026-10-01): the CE-150 stand-in's seven E1C0-E1C6 keywords. With a CE-150 attached (C0H at A000H, 55H at B000H) it runs the CE-150's own routine for E680 + the low nibble, found in its table at B054H; otherwise it falls into `KW_START` |
-| 0x8D7B-0x93F7 | Keyword executor (`KW_START`), action handlers, the functions' `FN_CALL`, browse/load/save loops, EC helpers, variable lookup, `MEMCOPY`, STAGE boot entry |
-| 0x93F8-0x9712 | The external keyboard's driver (MCONF `BLKBD`, below) |
-| 0x9713-0x9FEF | Free (the image must not pass 0x9FFF; `.org ROM_REGION_END` guards it) |
+| 0x8854-0x8C85 | Keyword table (below), terminator `0xD0` at 0x8C85 |
+| 0x8C86 | `KEYWORD_RETURN`: shared exit for every keyword the MCU ran. Y to the end of the statement, `EC_DONE`, `VEJ E2`. |
+| 0x8CFE | `ECVER_ROUTINE` and its message |
+| 0x8D25 | `FNCLR_ROUTINE`; `SD_LIST_BLANK` (26 spaces) at 0x8D37 |
+| 0x8D51 | `CE150_E6_ENTRY` (2026-10-01): the CE-150 stand-in's seven E1C0-E1C6 keywords. With a CE-150 attached (C0H at A000H, 55H at B000H) it runs the CE-150's own routine for E680 + the low nibble, found in its table at B054H; otherwise it falls into `KW_START` |
+| 0x8D88-0x9404 | Keyword executor (`KW_START`), action handlers, the functions' `FN_CALL`, browse/load/save loops, EC helpers, variable lookup, `MEMCOPY`, STAGE boot entry |
+| 0x9405-0x971F | The external keyboard's driver (MCONF `BLKBD`, below) |
+| 0x9720-0x9FEF | Free (the image must not pass 0x9FFF; `.org ROM_REGION_END` guards it) |
 | 0x9FF0-0x9FFE | TERM's own glyphs for [ ] ' (HELP's viewer) |
 
 ### Keyword table and keyword addresses
@@ -220,12 +220,12 @@ Entry format: `marker | name | code (2 bytes BE) | address (2 bytes BE)`.
   codes on every page, but for E6xx (the CE-150's other seven) only on the CE-150's own page, so
   those seven are E1C0-E1C6 here.
 - **Address:** every statement but `ECVER`, `FNCLR` and the E1C0-E1C6 seven points at `KW_START`
-  (0x8D7B); the MCU tells the keywords apart by the token code the ROM hands it. `ECVER` points at
-  `ECVER_ROUTINE` (0x8CF1), `FNCLR` at `FNCLR_ROUTINE` (0x8D18), and `CSIZE`, `GRAPH`, `GLCURSOR`,
-  `LCURSOR`, `SORGN`, `ROTATE` and `TEXT` at `CE150_E6_ENTRY` (0x8D44), which hands them to a real
-  CE-150 when one is attached. The functions point at `BLSTAT_FN` (0x909B), `BLMSGS_FN` (0x909F),
-  `WFSTAT_FN` (0x90A3), `BLKEY_FN` (0x90A7), `SDLOF_FN` (0x90D3), `SDPOS_FN` (0x90D7) and
-  `SDEOF_FN` (0x90DB).
+  (0x8D88); the MCU tells the keywords apart by the token code the ROM hands it. `ECVER` points at
+  `ECVER_ROUTINE` (0x8CFE), `FNCLR` at `FNCLR_ROUTINE` (0x8D25), and `CSIZE`, `GRAPH`, `GLCURSOR`,
+  `LCURSOR`, `SORGN`, `ROTATE` and `TEXT` at `CE150_E6_ENTRY` (0x8D51), which hands them to a real
+  CE-150 when one is attached. The functions point at `BLSTAT_FN` (0x90A8), `BLMSGS_FN` (0x90AC),
+  `WFSTAT_FN` (0x90B0), `BLKEY_FN` (0x90B4), `SDLOF_FN` (0x90E0), `SDPOS_FN` (0x90E4) and
+  `SDEOF_FN` (0x90E8).
 
 | Keyword | Table entry | Code |
 |---|---|---|
@@ -260,76 +260,77 @@ Entry format: `marker | name | code (2 bytes BE) | address (2 bytes BE)`.
 | `SSH` | 0x897E | 0xE1D0 |
 | `ECVER` | 0x8986 | 0xE195 |
 | `ECINIT` | 0x8990 | 0xE183 |
-| `MLOGMSG` | 0x899B | 0xE199 |
-| `MLOG` | 0x89A7 | 0xE198 |
-| `MCONF` | 0x89B0 | 0xE19A |
-| `FNCLR` | 0x89BA | 0xE19B |
-| `FNSAVE` | 0x89C4 | 0xE19C |
-| `FNLOAD` | 0x89CF | 0xE19D |
-| `FLSET` | 0x89DA | 0xE1D6 |
-| `FLGET` | 0x89E4 | 0xE1D7 |
-| `FLRM` | 0x89EE | 0xE1D8 |
-| `FLLS` | 0x89F7 | 0xE1D9 |
-| `FLDF` | 0x8A00 | 0xE1DA |
-| `BANKSUB` | 0x8A09 | 0xE1DC |
-| `BANKRTN` | 0x8A15 | 0xE1DD |
-| `BANK` | 0x8A21 | 0xE1DB |
-| `BLSCAN` | 0x8A2A | 0xE1A0 |
-| `BLCON` | 0x8A35 | 0xE1A1 |
-| `BLDISC` | 0x8A3F | 0xE1A2 |
-| `BLPRINT` | 0x8A4A | 0xE1A3 |
-| `BLLIST` | 0x8A56 | 0xE1A4 |
-| `BLSAVE` | 0x8A61 | 0xE1A5 |
-| `BLLOAD` | 0x8A6C | 0xE1A6 |
-| `BLCLS` | 0x8A77 | 0xE1A7 |
-| `BLCLC` | 0x8A81 | 0xE182 |
-| `BLADV` | 0x8A8B | 0xE1A8 |
-| `BLPUT` | 0x8A95 | 0xE1A9 |
-| `BLGET` | 0x8A9F | 0xE1AA |
-| `BLSEND` | 0x8AA9 | 0xE1AB |
-| `BLRECV` | 0x8AB4 | 0xE1AC |
-| `BLPAIR` | 0x8ABF | 0xE1AD |
-| `BLUNPAIR` | 0x8ACA | 0xE1AE |
-| `BLKBD` | 0x8AD7 | 0xE1AF |
-| `BLSTAT` (function) | 0x8AE1 | 0xE152 |
-| `BLMSGS` (function) | 0x8AEC | 0xE155 |
-| `BLKEY$` (function) | 0x8AF7 | 0xE153 |
-| `BLLS` | 0x8B02 | 0xE1C7 |
-| `BLCD` | 0x8B0B | 0xE1C8 |
-| `BLPWD` | 0x8B14 | 0xE1C9 |
-| `BLMKDIR` | 0x8B1E | 0xE1CA |
-| `BLRMDIR` | 0x8B2A | 0xE1CB |
-| `BLRM` | 0x8B36 | 0xE1CC |
-| `BLCP` | 0x8B3F | 0xE1CD |
-| `BLMV` | 0x8B48 | 0xE1CE |
-| `BLPRTC` | 0x8B51 | 0xE1CF |
-| `BLPRTP` | 0x8B5C | 0xE1E0 |
-| `BLCLP` | 0x8B67 | 0xE1E1 |
-| `COLOR` | 0x8B71 | 0xF0B5 |
-| `CSIZE` | 0x8B7B | 0xE1C0 |
-| `GRAPH` | 0x8B85 | 0xE1C1 |
-| `GLCURSOR` | 0x8B8F | 0xE1C2 |
-| `LCURSOR` | 0x8B9C | 0xE1C3 |
-| `LF` | 0x8BA8 | 0xF0B6 |
-| `LINE` | 0x8BAF | 0xF0B7 |
-| `LLIST` | 0x8BB8 | 0xF0B8 |
-| `LPRINT` | 0x8BC2 | 0xF0B9 |
-| `RLINE` | 0x8BCD | 0xF0BA |
-| `ROTATE` | 0x8BD7 | 0xE1C5 |
-| `ROMRPLC` | 0x8BE2 | 0xE196 |
-| `ROMVER` | 0x8BEE | 0xE181 |
-| `TAB` | 0x8BF9 | 0xF0BB |
-| `TEST` | 0x8C01 | 0xF0BC |
-| `TEXT` | 0x8C0A | 0xE1C6 |
-| `HELP` | 0x8C13 | 0xE1DF |
-| `HISTCLR` | 0x8C1C | 0xE1DE |
-| `WFSCAN` | 0x8C28 | 0xE1B0 |
-| `WFCONFIG` | 0x8C13 | 0xE184 |
-| `WFCON` | 0x8C40 | 0xE1B1 |
-| `WFDISC` | 0x8C4A | 0xE1B2 |
-| `WFFORGET` | 0x8C55 | 0xE1B3 |
-| `WFSTAT` (function) | 0x8C62 | 0xE154 |
-| `WFPING` | 0x8C4D | 0xE1D3 |
+| `ECUPDATE` | 0x899B | 0xE1E2 |
+| `MLOGMSG` | 0x89A8 | 0xE199 |
+| `MLOG` | 0x89B4 | 0xE198 |
+| `MCONF` | 0x89BD | 0xE19A |
+| `FNCLR` | 0x89C7 | 0xE19B |
+| `FNSAVE` | 0x89D1 | 0xE19C |
+| `FNLOAD` | 0x89DC | 0xE19D |
+| `FLSET` | 0x89E7 | 0xE1D6 |
+| `FLGET` | 0x89F1 | 0xE1D7 |
+| `FLRM` | 0x89FB | 0xE1D8 |
+| `FLLS` | 0x8A04 | 0xE1D9 |
+| `FLDF` | 0x8A0D | 0xE1DA |
+| `BANKSUB` | 0x8A16 | 0xE1DC |
+| `BANKRTN` | 0x8A22 | 0xE1DD |
+| `BANK` | 0x8A2E | 0xE1DB |
+| `BLSCAN` | 0x8A37 | 0xE1A0 |
+| `BLCON` | 0x8A42 | 0xE1A1 |
+| `BLDISC` | 0x8A4C | 0xE1A2 |
+| `BLPRINT` | 0x8A57 | 0xE1A3 |
+| `BLLIST` | 0x8A63 | 0xE1A4 |
+| `BLSAVE` | 0x8A6E | 0xE1A5 |
+| `BLLOAD` | 0x8A79 | 0xE1A6 |
+| `BLCLS` | 0x8A84 | 0xE1A7 |
+| `BLCLC` | 0x8A8E | 0xE182 |
+| `BLADV` | 0x8A98 | 0xE1A8 |
+| `BLPUT` | 0x8AA2 | 0xE1A9 |
+| `BLGET` | 0x8AAC | 0xE1AA |
+| `BLSEND` | 0x8AB6 | 0xE1AB |
+| `BLRECV` | 0x8AC1 | 0xE1AC |
+| `BLPAIR` | 0x8ACC | 0xE1AD |
+| `BLUNPAIR` | 0x8AD7 | 0xE1AE |
+| `BLKBD` | 0x8AE4 | 0xE1AF |
+| `BLSTAT` (function) | 0x8AEE | 0xE152 |
+| `BLMSGS` (function) | 0x8AF9 | 0xE155 |
+| `BLKEY$` (function) | 0x8B04 | 0xE153 |
+| `BLLS` | 0x8B0F | 0xE1C7 |
+| `BLCD` | 0x8B18 | 0xE1C8 |
+| `BLPWD` | 0x8B21 | 0xE1C9 |
+| `BLMKDIR` | 0x8B2B | 0xE1CA |
+| `BLRMDIR` | 0x8B37 | 0xE1CB |
+| `BLRM` | 0x8B43 | 0xE1CC |
+| `BLCP` | 0x8B4C | 0xE1CD |
+| `BLMV` | 0x8B55 | 0xE1CE |
+| `BLPRTC` | 0x8B5E | 0xE1CF |
+| `BLPRTP` | 0x8B69 | 0xE1E0 |
+| `BLCLP` | 0x8B74 | 0xE1E1 |
+| `COLOR` | 0x8B7E | 0xF0B5 |
+| `CSIZE` | 0x8B88 | 0xE1C0 |
+| `GRAPH` | 0x8B92 | 0xE1C1 |
+| `GLCURSOR` | 0x8B9C | 0xE1C2 |
+| `LCURSOR` | 0x8BA9 | 0xE1C3 |
+| `LF` | 0x8BB5 | 0xF0B6 |
+| `LINE` | 0x8BBC | 0xF0B7 |
+| `LLIST` | 0x8BC5 | 0xF0B8 |
+| `LPRINT` | 0x8BCF | 0xF0B9 |
+| `RLINE` | 0x8BDA | 0xF0BA |
+| `ROTATE` | 0x8BE4 | 0xE1C5 |
+| `ROMRPLC` | 0x8BEF | 0xE196 |
+| `ROMVER` | 0x8BFB | 0xE181 |
+| `TAB` | 0x8C06 | 0xF0BB |
+| `TEST` | 0x8C0E | 0xF0BC |
+| `TEXT` | 0x8C17 | 0xE1C6 |
+| `HELP` | 0x8C20 | 0xE1DF |
+| `HISTCLR` | 0x8C29 | 0xE1DE |
+| `WFSCAN` | 0x8C35 | 0xE1B0 |
+| `WFCONFIG` | 0x8C40 | 0xE184 |
+| `WFCON` | 0x8C4D | 0xE1B1 |
+| `WFDISC` | 0x8C57 | 0xE1B2 |
+| `WFFORGET` | 0x8C62 | 0xE1B3 |
+| `WFSTAT` (function) | 0x8C6F | 0xE154 |
+| `WFPING` | 0x8C7A | 0xE1D3 |
 
 Table order is load-bearing:
 - **The S chain is contiguous**, starting at `SDDF`.
@@ -475,6 +476,10 @@ Keyword arguments:
   MCU's flash / put it back. `STLOAD` resumes right after the `STSAVE` that made the state -- at
   the prompt that just ends the command; saved inside a program, the program carries on from
   there. Nothing saved: ERROR 40. One saved set of each for now.
+  - `STSAVE ALL` (2026-11-19, the internal card): the four other banks too (64K, in their own
+    store), and each bank's BASIC pointers; the bank that was in is put back. `STLOAD` restores
+    what the save holds: an ALL save's banks and pointers first, then 0000H-7FFFH with the bank
+    that was in at the save. ERROR 1 where there are no banks (the dongle).
 
 ### `CALL` entry points
 
@@ -482,33 +487,33 @@ Keyword arguments:
 |---|---|---|
 | 0x8819 | (machine code: `SJP 8819H`) | `BANK_RAW_ENTRY` (2026-11-09): A = BANK 0-4, switch the internal card's 0000H-3FFFH to it, BASIC's pointers left alone; A = FFH switches nothing. Returns A = the bank in. U, X, Y kept; Carry set if there are no banks or it failed. The SDCC library's `bank_select()` |
 | 0x8717 | `CALL 34583` | `ROM_RESET_REMAP`: force MCU-served ROM (Remap and write-enable off) |
-| 0x9340 | `CALL 37696` | `MEMCOPY`: copy `count` bytes, parameters at 0x8000-0x8005 |
-| 0x9363 | `CALL 37731` | `MEMCOPY_PV_SWAP`: same, with PV low for each read and high for each write |
+| 0x934D | `CALL 37709` | `MEMCOPY`: copy `count` bytes, parameters at 0x8000-0x8005 |
+| 0x9370 | `CALL 37744` | `MEMCOPY_PV_SWAP`: same, with PV low for each read and high for each write |
 
 ### Other internal entry points
 
 | Address | Label | Purpose |
 |---|---|---|
-| 0x8D7B | `KW_START` | Every MCU-run keyword: wake the MCU, save S, hand it the statement at Y, run the actions it returns |
-| 0x8DF3 | `KW_CONTINUE` | Send `KEYWORD_CONTINUE` and run the next action |
-| 0x8E07 | `SD_RAISE_ERROR_1` | Send `DONE`, then raise ERROR 1 |
-| 0x8EE8 | `KW_EVAL` | The EVAL action: `VEJ DE` at the statement offset in A |
-| 0x8F98 | `KW_RESTORE` | The RESTORE action (STLOAD's stack page) |
-| 0x8FDA | `KW_POLL` | The POLL action: one timer wake, then BREAK? (`VMJ A6`) into ANSWER |
-| 0x909B / 0x90DB | `BLSTAT_FN` / `SDEOF_FN` | The functions' table addresses: the command into A, then `FN_CALL` |
-| 0x90DD | `FN_CALL` | A function's MCU round trip (above, "Functions") |
-| 0x9257 | `EC_SEND` | Write the command in A, then fall into `EC_WAIT_NOT_BUSY` |
-| 0x925A | `EC_WAIT_NOT_BUSY` | Poll the status byte until it isn't BUSY (HLT between polls) |
-| 0x926D | `EC_WAKE` | Wake the MCU: WAKE until AWAKE, then READY until READY (tight poll, ~3 s timeout per phase, Carry set on timeout) |
-| 0x92F9 | `EC_DONE` | Send `DONE` and wait for it to leave BUSY |
-| 0x937F | `STAGE_BOOT_ENTRY` | Boot hook body: wake; with `BLKBD`, `KBD_BOOT_COPY` first; skip staging if already staged or `AUTOSTAGE` is 0, otherwise run the copy in boot mode; with `BLKBD`, `KBD_ARM`; then `DONE` |
-| 0x93BD | `STAGE_SHOW_OK` | Blank the line, show `STAGE: OK`, wait for a key, return (the copy routine's success exit) |
-| 0x93D5 | `STAGE_IS_STAGED` | `ROM_GET_MODE` query (clears the AUTOSTAGE and BLKBD bytes first); Carry set if Remap is on and the MCU vouches for the copy |
-| 0x93F8 | `KBD_ENTRY` | The keyboard hook's target (via `KBD_HOOK`): `KBD_LOOP` if the loop is there, else ROM1's own E24AH |
-| 0x9406-0x9521 | `KBD_LOOP` | 284 bytes left empty in the image: ROM1's wait loop goes here (see below) |
-| 0x9522 | `KBD_DISPATCH` | Where the loop hands a key to SML_DISPATCH (E366H): OFF goes to the loop's own power-off instead |
-| 0x964E / 0x9667 / 0x967E | `KBD_ANY` / `KBD_SCAN` / `KBD_BREAK` | The loop's keyboard reads with the external key added, and the external ON as BREAK |
-| 0x96BD / 0x96E9 | `KBD_BOOT_COPY` / `KBD_ARM` | Boot: copy ROM1's loop to the MCU (`KBD_INSTALL`); set the hook (785BH/785CH, 79D4H = 55H) if the loop is served |
+| 0x8D88 | `KW_START` | Every MCU-run keyword: wake the MCU, save S, hand it the statement at Y, run the actions it returns |
+| 0x8E00 | `KW_CONTINUE` | Send `KEYWORD_CONTINUE` and run the next action |
+| 0x8E14 | `SD_RAISE_ERROR_1` | Send `DONE`, then raise ERROR 1 |
+| 0x8EF5 | `KW_EVAL` | The EVAL action: `VEJ DE` at the statement offset in A |
+| 0x8FA5 | `KW_RESTORE` | The RESTORE action (STLOAD's stack page) |
+| 0x8FE7 | `KW_POLL` | The POLL action: one timer wake, then BREAK? (`VMJ A6`) into ANSWER |
+| 0x90A8 / 0x90E8 | `BLSTAT_FN` / `SDEOF_FN` | The functions' table addresses: the command into A, then `FN_CALL` |
+| 0x90EA | `FN_CALL` | A function's MCU round trip (above, "Functions") |
+| 0x9264 | `EC_SEND` | Write the command in A, then fall into `EC_WAIT_NOT_BUSY` |
+| 0x9267 | `EC_WAIT_NOT_BUSY` | Poll the status byte until it isn't BUSY (HLT between polls) |
+| 0x927A | `EC_WAKE` | Wake the MCU: WAKE until AWAKE, then READY until READY (tight poll, ~3 s timeout per phase, Carry set on timeout) |
+| 0x9306 | `EC_DONE` | Send `DONE` and wait for it to leave BUSY |
+| 0x938C | `STAGE_BOOT_ENTRY` | Boot hook body: wake; with `BLKBD`, `KBD_BOOT_COPY` first; skip staging if already staged or `AUTOSTAGE` is 0, otherwise run the copy in boot mode; with `BLKBD`, `KBD_ARM`; then `DONE` |
+| 0x93CA | `STAGE_SHOW_OK` | Blank the line, show `STAGE: OK`, wait for a key, return (the copy routine's success exit) |
+| 0x93E2 | `STAGE_IS_STAGED` | `ROM_GET_MODE` query (clears the AUTOSTAGE and BLKBD bytes first); Carry set if Remap is on and the MCU vouches for the copy |
+| 0x9405 | `KBD_ENTRY` | The keyboard hook's target (via `KBD_HOOK`): `KBD_LOOP` if the loop is there, else ROM1's own E24AH |
+| 0x9413-0x952E | `KBD_LOOP` | 284 bytes left empty in the image: ROM1's wait loop goes here (see below) |
+| 0x952F | `KBD_DISPATCH` | Where the loop hands a key to SML_DISPATCH (E366H): OFF goes to the loop's own power-off instead |
+| 0x965B / 0x9674 / 0x968B | `KBD_ANY` / `KBD_SCAN` / `KBD_BREAK` | The loop's keyboard reads with the external key added, and the external ON as BREAK |
+| 0x96CA / 0x96F6 | `KBD_BOOT_COPY` / `KBD_ARM` | Boot: copy ROM1's loop to the MCU (`KBD_INSTALL`); set the hook (785BH/785CH, 79D4H = 55H) if the loop is served |
 
 ## The external keyboard's driver
 

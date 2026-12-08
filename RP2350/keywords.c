@@ -38,6 +38,7 @@
 #include "mcu_config.h"
 #include "pc_exp.h"
 #include "fl_store.h"
+#include "fw_update.h"
 #include "help.h"
 #include "plotter.h"
 #include "screen.h"
@@ -82,6 +83,7 @@ enum {
     KW_SDREAD = 0xD4,  /* raw bytes at a byte position (2026-10-29) */
     KW_SDWRITE = 0xD5,
     KW_ECINIT = 0x83,  /* every flash store back to defaults, then a restart (2026-10-18) */
+    KW_ECUPDATE = 0xE2, /* new firmware from an update file on the card (2026-11-19, fw_update.h) */
     KW_WFCONFIG = 0x84, /* the Wi-Fi interface's settings, as IFCONFIG (2026-10-18) */
     KW_BLCLC = 0x82,   /* clears the peer's console (2026-10-18; was BLCLS) */
     KW_ROMVER = 0x81,  /* which PC-1500 ROM revision is running (2026-10-16) */
@@ -192,6 +194,8 @@ enum {
     ST_STATE_SAVE,    /* STSAVE: the next 1K of RAM read */
     ST_STATE_LOAD,    /* STLOAD: the next 1K of RAM written */
     ST_STATE_FINAL,   /* STLOAD: 7C00H written, 7800H next (inline, see RESTORE) */
+    ST_STATE_BANK_SAVE, /* STSAVE ALL: the next 1K of another bank read */
+    ST_STATE_BANK_LOAD, /* STLOAD of an ALL save: the next 1K of another bank written */
     ST_BL_PICK,       /* BLSCAN: a peer picked from the listing */
     ST_BL_PRINT_VALUE,/* BLPRINT: the next value evaluated */
     ST_BL_LIST_PTRS,  /* BLLIST: BASIC's program start/end pointers read */
@@ -251,6 +255,11 @@ enum {
     ST_ROMVER_CHUNK,  /* ROMVER: the next 1K of C000H-FFFFH read */
     ST_INIT_CONFIRM,  /* ECINIT: "ERASE ALL SETTINGS" Y/N */
     ST_INIT_SWITCH,   /* ECINIT: the ROM waits in REBOOT, interrupts off */
+    ST_UPD_PICK,      /* ECUPDATE: a file picked from the listing */
+    ST_UPD_CONFIRM,   /* ECUPDATE: "CARD FW 0.19. PROCEED?" */
+    ST_UPD_STAGE,     /* ECUPDATE: 16K staged, its progress line shown */
+    ST_UPD_INSTALL,   /* ECUPDATE: all staged and checked, "INSTALLING" shown */
+    ST_UPD_SWITCH,    /* ECUPDATE: the ROM waits in REBOOT, interrupts off */
     ST_BL_STATUS,     /* BLCON: the LCD's indicators read (screen.h), CONNECTED next */
     ST_FLSET_VALUE,   /* FLSET: the value evaluated */
     ST_FLGET_LOOKUP,  /* FLGET: the variable looked up */
@@ -315,6 +324,8 @@ static struct {
     bool eval_wanted;             /* this pass stopped at an expression not yet evaluated */
     uint8_t eval_at;
     uint8_t chunk;                /* STSAVE/STLOAD: which 1K of 0000H-7FFFH; ROMVER: of C000H-FFFFH */
+    bool st_all;                  /* STSAVE ALL, or STLOAD of such a save: the card's banks too */
+    uint8_t st_rec[1 + 4 * EXP_BANK_COUNT]; /* ...the bank that was in, each bank's BASIC pointers */
     uint32_t crc;                 /* ROMVER: the CRC-32 so far */
     uint8_t saved_pos[5];         /* STSAVE/STLOAD: KW_TEXT hi/lo, END, S hi/lo */
     uint16_t list_len;            /* BLLIST: bytes in the piece being read */
@@ -1569,6 +1580,82 @@ static uint8_t romrplc(void) {
     return error(1);
 }
 
+/* ECUPDATE [name] (2026-11-19): new firmware for this board from an update
+ * file on the card (fw_update.h; no name: browse, L picks). The file's
+ * board and version are shown -- "CARD FW 0.19. PROCEED?" -- and anything
+ * but Y leaves everything as it was. Then the image is staged in the MCU's
+ * own flash a step at a time, with a progress line (BREAK stops it, still
+ * harmless), checked, and installed while the ROM waits in REBOOT: the MCU
+ * restarts into it and the PC-1500 resets, as ECINIT does. */
+static uint8_t ecupdate_failed(uint8_t why, uint8_t board) {
+    char line[LINE_WIDTH + 1];
+    switch (why) {
+        case EXP_FW_ERR_OPEN: return show_str("ECUPDATE: NO SUCH FILE", ST_FINISH);
+        case EXP_FW_ERR_NOT_FW: return show_str("ECUPDATE: NOT AN UPDATE", ST_FINISH);
+        case EXP_FW_ERR_BOARD:
+            snprintf(line, sizeof line, "ECUPDATE: FOR %s", fw_board_name(board));
+            return show_str(line, ST_FINISH);
+        case EXP_FW_ERR_SIZE: return show_str("ECUPDATE: TOO BIG", ST_FINISH);
+        case EXP_FW_ERR_ROOM: return show_str("ECUPDATE: LOGSIZE TOO BIG", ST_FINISH);
+        case EXP_FW_ERR_READ: return show_str("ECUPDATE: SD READ ERROR", ST_FINISH);
+        case EXP_FW_ERR_CRC: return show_str("ECUPDATE: BAD CRC", ST_FINISH);
+        case EXP_FW_ERR_FLASH: return show_str("ECUPDATE: FLASH ERROR", ST_FINISH);
+        default: return show_str("ECUPDATE: FAILED", ST_FINISH);
+    }
+}
+
+static uint8_t ecupdate_open(void) {
+    char line[LINE_WIDTH + 1], version[FW_VERSION_LEN + 1];
+    if (run(EXP_COMMAND_FW_OPEN) != EXP_STATUS_SUCCESS) return ecupdate_failed(W[0], W[1]);
+    memcpy(version, W + 1, FW_VERSION_LEN);
+    version[FW_VERSION_LEN] = 0;
+    snprintf(line, sizeof line, "%s FW %s. PROCEED?", fw_board_name(W[0]), version);
+    return show_str(line, ST_UPD_CONFIRM);
+}
+
+/* The listing entry picked, as romrplc_picked() takes it. */
+static uint8_t ecupdate_picked(uint8_t index) {
+    const uint8_t *record = W + 2 + (uint16_t)index * EXP_DIR_RECORD_SIZE;
+    uint8_t len = 0;
+    for (uint8_t i = 0; i < EXP_DIR_NAME_LEN; i++)
+        if (record[i] != ' ') len = (uint8_t)(i + 1);
+    if (len == 0) return done();
+    memmove(W + 2, record, len);
+    W[0] = 0;
+    W[1] = len;
+    return ecupdate_open();
+}
+
+static uint8_t ecupdate(void) {
+    if (skip() == CR) {
+        run(EXP_COMMAND_LIST_SD_DIR);
+        return browse(EXP_KW_BROWSE_PICK_L, ST_UPD_PICK);
+    }
+    if (!name_arg() || skip() != CR) return fail();
+    return ecupdate_open();
+}
+
+static uint32_t be32(const uint8_t *p) {
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* A line shown, then on at `next` (one POLL; BREAK is its answer). */
+static uint8_t ecupdate_line(const char *text, bool first, uint8_t next) {
+    memset(W, ' ', LINE_WIDTH);
+    memcpy(W, text, strlen(text));
+    return action(EXP_KW_ACTION_POLL, (uint8_t)((first ? EXP_KW_POLL_CLEAR : 0) | EXP_KW_POLL_SHOW), 0, 0, next);
+}
+
+/* The next 16K staged: "ECUPDATE: 16384/852848", or once it's all there
+ * and checked, the install. */
+static uint8_t ecupdate_step(bool first) {
+    char line[LINE_WIDTH + 1];
+    if (run(EXP_COMMAND_FW_STAGE) != EXP_STATUS_SUCCESS) return ecupdate_failed(W[0], W[1]);
+    if (W[0]) return ecupdate_line("INSTALLING: KEEP POWER ON", false, ST_UPD_INSTALL);
+    snprintf(line, sizeof line, "ECUPDATE: %lu/%lu", (unsigned long)be32(W + 1), (unsigned long)be32(W + 5));
+    return ecupdate_line(line, first, ST_UPD_STAGE);
+}
+
 /* MLOG | MLOG VIEW | MLOG VERBOSE | MLOG QUIET | MLOG CLEAR (or RESET, its first name)
  * | MLOG MODULE (the card: a diagnostic BGM220S build's log, read over SWD) */
 static uint8_t mlog(void) {
@@ -1864,9 +1951,36 @@ static uint8_t fn_load_data(void) {
     return copy_out((uint16_t)(start - FN_KEYS_LEN), FN_KEYS_LEN, ST_FINISH);
 }
 
-/* STSAVE: all of 0000H-7FFFH, 1K at a time, plus where this statement is
- * and the stack pointer (the ROM's KW_START left both in the action block),
- * so STLOAD can resume right after it. */
+/* STSAVE ALL (2026-11-19, the internal card): the four banks besides the
+ * one in 0000H-3FFFH as well, 16K each in bank order in their own store
+ * (EXP_STORE_SLOT_STBANKS), each switched in through 0000H-3FFFH for its
+ * copies and the bank that was in put back after; and, in the state store
+ * just past 0000H-7FFFH, a record: that bank, then each bank's BASIC
+ * pointers (EXP_COMMAND_BANK_PTRS_GET). The header's byte 9 says it's an
+ * ALL save, so STLOAD restores whichever kind is there. */
+#define STATE_ALL 0x01 /* header byte 9 */
+#define STATE_BANKS_REC (STORE_DATA + (STATE_FINAL_B + 1) * STATE_CHUNK)
+#define BANK_CHUNKS (16384 / STATE_CHUNK)
+#define OTHER_BANKS (EXP_BANK_COUNT - 1)
+
+/* The n-th bank (0-3) besides the one that was in (st_rec[0]). */
+static uint8_t other_bank(uint8_t n) { return (uint8_t)(n < kw.st_rec[0] ? n : n + 1); }
+
+static bool select_bank(uint8_t bank) {
+    W[0] = bank;
+    return run(EXP_COMMAND_BANK_SELECT) == EXP_STATUS_SUCCESS;
+}
+
+/* A failure with another bank in: the one that was in back first. */
+static uint8_t state_bank_fail(void) {
+    select_bank(kw.st_rec[0]);
+    return error(40);
+}
+
+/* STSAVE [ALL]: all of 0000H-7FFFH, 1K at a time, plus where this
+ * statement is and the stack pointer (the ROM's KW_START left both in the
+ * action block), so STLOAD can resume right after it. ALL only on a card,
+ * whose banks it adds (above). */
 static uint8_t stsave(void) {
     const uint8_t *a = W + W_ACTION;
     kw.saved_pos[0] = a[EXP_KW_TEXT_HI];
@@ -1874,9 +1988,27 @@ static uint8_t stsave(void) {
     kw.saved_pos[2] = a[EXP_KW_END];
     kw.saved_pos[3] = a[EXP_KW_S_HI];
     kw.saved_pos[4] = a[EXP_KW_S_LO];
+    kw.st_all = false;
+    if (skip() != CR) {
+        if (!word("ALL\r")) return error(1);
+        if (run(EXP_COMMAND_BANK_INFO) != EXP_STATUS_SUCCESS || W[1] == 0) return error(1); /* no banks here */
+        if (W[0] >= EXP_BANK_COUNT) return error(40); /* the staging window is in */
+        kw.st_all = true;
+        kw.st_rec[0] = W[0];
+        if (!store(EXP_COMMAND_STORE_ERASE, EXP_STORE_SLOT_STBANKS, 0, 0)) return error(40);
+    }
     if (!store(EXP_COMMAND_STORE_ERASE, EXP_STORE_SLOT_STATE, 0, 0)) return error(40);
     kw.chunk = 0;
     return copy_in(0, STATE_CHUNK, ST_STATE_SAVE);
+}
+
+/* The header, last: a save cut short leaves none. */
+static uint8_t state_header(void) {
+    memset(W + 4, 0, 12);
+    memcpy(W + 4, kw.saved_pos, sizeof kw.saved_pos);
+    W[9] = kw.st_all ? STATE_ALL : 0;
+    if (!write_header(EXP_STORE_SLOT_STATE, "STA1")) return error(40);
+    return done();
 }
 
 static uint8_t state_saved_chunk(void) {
@@ -1884,10 +2016,29 @@ static uint8_t state_saved_chunk(void) {
                STATE_CHUNK))
         return error(40);
     if (++kw.chunk <= STATE_FINAL_B) return copy_in((uint16_t)(kw.chunk * STATE_CHUNK), STATE_CHUNK, ST_STATE_SAVE);
-    memset(W + 4, 0, 12);
-    memcpy(W + 4, kw.saved_pos, sizeof kw.saved_pos);
-    if (!write_header(EXP_STORE_SLOT_STATE, "STA1")) return error(40);
-    return done();
+    if (!kw.st_all) return state_header();
+    kw.chunk = 0;
+    if (!select_bank(other_bank(0))) return state_bank_fail();
+    return copy_in(0, STATE_CHUNK, ST_STATE_BANK_SAVE);
+}
+
+static uint8_t state_bank_saved_chunk(void) {
+    if (!store(EXP_COMMAND_STORE_WRITE, EXP_STORE_SLOT_STBANKS, (uint16_t)(kw.chunk * STATE_CHUNK), STATE_CHUNK))
+        return state_bank_fail();
+    if (++kw.chunk < OTHER_BANKS * BANK_CHUNKS) {
+        if (kw.chunk % BANK_CHUNKS == 0 && !select_bank(other_bank((uint8_t)(kw.chunk / BANK_CHUNKS))))
+            return state_bank_fail();
+        return copy_in((uint16_t)((kw.chunk % BANK_CHUNKS) * STATE_CHUNK), STATE_CHUNK, ST_STATE_BANK_SAVE);
+    }
+    if (!select_bank(kw.st_rec[0])) return error(40);
+    for (uint8_t b = 0; b < EXP_BANK_COUNT; b++) {
+        W[0] = b;
+        if (run(EXP_COMMAND_BANK_PTRS_GET) != EXP_STATUS_SUCCESS) memset(W, 0xFF, 4);
+        memcpy(kw.st_rec + 1 + 4 * b, W, 4);
+    }
+    memcpy(W, kw.st_rec, sizeof kw.st_rec);
+    if (!store(EXP_COMMAND_STORE_WRITE, EXP_STORE_SLOT_STATE, STATE_BANKS_REC, sizeof kw.st_rec)) return error(40);
+    return state_header();
 }
 
 /* A stored chunk into the window. */
@@ -1900,12 +2051,48 @@ static bool read_chunk(uint8_t chunk) {
  * 7800H) by the ROM's RESTORE, which then resumes right after the STSAVE
  * that made the state -- in its program, if it ran in one. ERROR 40 if
  * nothing was saved. */
-static uint8_t stload(void) {
-    if (!read_header(EXP_STORE_SLOT_STATE, "STA1")) return error(40);
-    memcpy(kw.saved_pos, W + 4, sizeof kw.saved_pos);
+static uint8_t state_load_main(void) {
     kw.chunk = 0;
     if (!read_chunk(0)) return error(40);
     return copy_out(0, STATE_CHUNK, ST_STATE_LOAD);
+}
+
+/* An ALL save's next 1K of another bank, that bank switched in at the
+ * start of each. */
+static uint8_t state_bank_load_next(void) {
+    if (kw.chunk % BANK_CHUNKS == 0 && !select_bank(other_bank((uint8_t)(kw.chunk / BANK_CHUNKS))))
+        return state_bank_fail();
+    if (!store(EXP_COMMAND_STORE_READ, EXP_STORE_SLOT_STBANKS, (uint16_t)(kw.chunk * STATE_CHUNK), STATE_CHUNK))
+        return state_bank_fail();
+    return copy_out((uint16_t)((kw.chunk % BANK_CHUNKS) * STATE_CHUNK), STATE_CHUNK, ST_STATE_BANK_LOAD);
+}
+
+/* The other banks done: their pointers back, the bank that was in, then
+ * 0000H-7FFFH as for any save. */
+static uint8_t state_bank_loaded_chunk(void) {
+    if (++kw.chunk < OTHER_BANKS * BANK_CHUNKS) return state_bank_load_next();
+    for (uint8_t b = 0; b < EXP_BANK_COUNT; b++) {
+        W[0] = b;
+        memcpy(W + 1, kw.st_rec + 1 + 4 * b, 4);
+        run(EXP_COMMAND_BANK_PTRS_SET);
+    }
+    if (!select_bank(kw.st_rec[0])) return error(40);
+    return state_load_main();
+}
+
+/* STLOAD: what the save holds -- an ALL save's banks first. */
+static uint8_t stload(void) {
+    if (skip() != CR) return error(1);
+    if (!read_header(EXP_STORE_SLOT_STATE, "STA1")) return error(40);
+    memcpy(kw.saved_pos, W + 4, sizeof kw.saved_pos);
+    kw.st_all = (W[9] & STATE_ALL) != 0;
+    if (!kw.st_all) return state_load_main();
+    if (run(EXP_COMMAND_BANK_INFO) != EXP_STATUS_SUCCESS || W[1] == 0) return error(40); /* no banks here */
+    if (!store(EXP_COMMAND_STORE_READ, EXP_STORE_SLOT_STATE, STATE_BANKS_REC, sizeof kw.st_rec)) return error(40);
+    memcpy(kw.st_rec, W, sizeof kw.st_rec);
+    if (kw.st_rec[0] >= EXP_BANK_COUNT) return error(40);
+    kw.chunk = 0;
+    return state_bank_load_next();
 }
 
 static uint8_t state_loaded_chunk(void) {
@@ -2636,6 +2823,7 @@ static uint8_t begin(void) {
         case KW_ECINIT:
             if (skip() != CR) return error(1);
             return show_str("ERASE ALL SETTINGS? Y/N", ST_INIT_CONFIRM);
+        case KW_ECUPDATE: return ecupdate();
         case KW_WFDISC:
             if (skip() != CR) return fail();
             run(EXP_COMMAND_WIFI_DISCONNECT);
@@ -2732,6 +2920,8 @@ static uint8_t resume(uint8_t step, uint8_t answer) {
         case ST_STATE_SAVE: return state_saved_chunk();
         case ST_STATE_LOAD: return state_loaded_chunk();
         case ST_STATE_FINAL: return state_final();
+        case ST_STATE_BANK_SAVE: return state_bank_saved_chunk();
+        case ST_STATE_BANK_LOAD: return state_bank_loaded_chunk();
         case ST_BL_PICK: return bl_pick(answer);
         case ST_BL_PRINT_VALUE: return bl_print_value();
         case ST_BL_LIST_PTRS: return bl_list_ptrs();
@@ -2843,6 +3033,29 @@ static uint8_t resume(uint8_t step, uint8_t answer) {
         case ST_INIT_SWITCH:
             /* The ROM resets whatever this says: it only waits for the status. */
             run(EXP_COMMAND_FACTORY_RESET);
+            return done();
+        case ST_UPD_PICK: return ecupdate_picked(answer);
+        case ST_UPD_CONFIRM:
+            if (answer != KEY_Y) {
+                run(EXP_COMMAND_FW_CANCEL);
+                return done();
+            }
+            return ecupdate_step(true);
+        case ST_UPD_STAGE:
+            if (answer) { /* BREAK: nothing installed, the staged copy just forgotten */
+                run(EXP_COMMAND_FW_CANCEL);
+                return show_str("ECUPDATE: STOPPED", ST_FINISH);
+            }
+            return ecupdate_step(false);
+        case ST_UPD_INSTALL:
+            /* The module ROM back on the MCU now, while the ROM waits here,
+             * as ECINIT and ROMRPLC do: the restart serves the new one. */
+            run(EXP_COMMAND_ROM_FROM_MCU);
+            return action(EXP_KW_ACTION_REBOOT, 0, 0, 0, ST_UPD_SWITCH);
+        case ST_UPD_SWITCH:
+            /* Back here only if the install couldn't start (the MCU logs
+             * why); the ROM resets either way, on the old firmware. */
+            run(EXP_COMMAND_FW_INSTALL);
             return done();
         case ST_RPLC_SWITCH:
             /* The ROM resets whatever this says: it only waits for the status. */
@@ -3984,7 +4197,7 @@ static const struct {
     {0xE193,"SDPRINT"}, {0xE194,"SDSKIP"}, {0xE1D4,"SDREAD"}, {0xE1D5,"SDWRITE"}, {0xE181,"ROMVER"}, {0xE195,"ECVER"}, {0xE196,"ROMRPLC"}, {0xE197,"STAGE"}, {0xE198,"MLOG"},
     {0xE199,"MLOGMSG"}, {0xE19A,"MCONF"}, {0xE19B,"FNCLR"}, {0xE19C,"FNSAVE"}, {0xE19D,"FNLOAD"},
     {0xE19E,"STSAVE"}, {0xE19F,"STLOAD"}, {0xE1A0,"BLSCAN"}, {0xE1A1,"BLCON"}, {0xE1A2,"BLDISC"},
-    {0xE1A3,"BLPRINT"}, {0xE1A4,"BLLIST"}, {0xE1A5,"BLSAVE"}, {0xE1A6,"BLLOAD"}, {0xE1A7,"BLCLS"}, {0xE182,"BLCLC"}, {0xE183,"ECINIT"}, {0xE184,"WFCONFIG"},
+    {0xE1A3,"BLPRINT"}, {0xE1A4,"BLLIST"}, {0xE1A5,"BLSAVE"}, {0xE1A6,"BLLOAD"}, {0xE1A7,"BLCLS"}, {0xE182,"BLCLC"}, {0xE183,"ECINIT"}, {0xE1E2,"ECUPDATE"}, {0xE184,"WFCONFIG"},
     {0xE1A8,"BLADV"}, {0xE1A9,"BLPUT"}, {0xE1AA,"BLGET"}, {0xE1AB,"BLSEND"}, {0xE1AC,"BLRECV"},
     {0xE1AD,"BLPAIR"}, {0xE1AE,"BLUNPAIR"}, {0xE1AF,"BLKBD"}, {0xE152,"BLSTAT"}, {0xE155,"BLMSGS"}, {0xE153,"BLKEY$"}, {0xE170,"SDEOF"}, {0xE171,"SDLOF"}, {0xE172,"SDPOS"},
     {0xE1B0,"WFSCAN"}, {0xE1B1,"WFCON"}, {0xE1B2,"WFDISC"}, {0xE1B3,"WFFORGET"}, {0xE154,"WFSTAT"},

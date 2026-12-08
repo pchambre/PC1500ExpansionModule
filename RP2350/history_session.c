@@ -18,6 +18,7 @@
 #include "mcu_store.h"
 #include "pc_exp.h"
 #include "pico/time.h"
+#include "screen.h"
 
 #define PAGE 256
 #define PAGES (FLASH_HISTORY_SIZE / PAGE)
@@ -105,6 +106,15 @@ static uint8_t line_len(const uint8_t *w) {
     return n;
 }
 
+/* The Screen pane (screen.h, 2026-11-19): the line being browsed, in full,
+ * as the line being edited. The ROM draws it straight onto the LCD, so the
+ * bus watch never sees it -- only the line picked, once the ROM puts it at
+ * 7BB0H. Search: "QUERY> " first, as on the LCD. */
+static void mirror(void) {
+    char text[HIST_TEXT_MAX];
+    screen_edit(text, hist_ui_text(&g_ui, text), -1);
+}
+
 static void publish(uint8_t *w) {
     char line[HIST_WIDTH];
     w[EXP_SSH_TERM_INDICATORS] = (uint8_t)(hist_ui_indicators(&g_ui) | (w[TERM_SAVED_IND] & IND_SMALL));
@@ -114,6 +124,7 @@ static void publish(uint8_t *w) {
     memcpy(w + EXP_SSH_TERM_LINE, line, HIST_WIDTH);
     __dmb(); /* the line before its count */
     w[EXP_SSH_TERM_LINE_COUNT]++;
+    mirror();
 }
 
 uint8_t history_session_command(uint8_t command, uint8_t *w) {
