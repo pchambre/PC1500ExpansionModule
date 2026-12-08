@@ -22,10 +22,10 @@ layout).
 
 [`pc1500emu`](https://github.com/pchambre/pc1500emu) is a from-scratch
 PC-1500/LH5801 emulator with a matching `ExpansionMock` that implements this
-same protocol against a real host directory — most of this board's firmware
+same protocol against a real host directory — most of the modules' firmware
 and expansion-ROM development happens against the emulator (fast, no
-hardware round-trip needed) and is only periodically verified against the
-real PSoC board.
+hardware round-trip needed) and is then verified on the real dongle and
+internal card.
 
 ## Layout
 

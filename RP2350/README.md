@@ -1,17 +1,15 @@
-# RP2350 (Pico 2 W) architecture -- in progress
+# RP2350 firmware for the PC-1500 expansion modules
 
-An exploration of rearchitecting this board around the RP2350 (Pico 2 W,
-with its CYW43439 WiFi/BT chip) instead of the current PSoC 5 + ESP32-S3
-combination. **This is not yet the active design** -- `Design01_NonDMA_8K_PV_Swap.cydsn`
-(see the top-level README) is what actually ships and is developed
-against. This directory tracks a real rewrite of the firmware, not a
-sketch: the bus-servicing loop and `DoCommand()` SD command dispatcher
-are now ported from the PSoC5 side (see "Layout" below), and the GPIO
-pin budget for a Pico 2 W module is fully worked out (see "Pin budget"
-below) -- but **none of it has been run against real hardware**: there is
-no RP2350 board wired to a PC-1500, no GreenPAK, and no schematic for
-this board yet. Treat everything here as a carefully-reasoned starting
-point for bring-up, not as proven-working firmware.
+This is the firmware for every current board: the Pocket Pi 1500 dongle
+(a Pico 2 W or a Waveshare RP2350B-Plus-W) and the Pi 1500 internal card
+(RP2354B with a BGM220S BLE module). It replaced the original PSoC 5
+design, which is kept in the repo for reference only. It runs on real
+hardware on all three boards; see "Build targets" below for how one
+source tree builds each of them.
+
+The sections "Why RP2350" and "Pin budget" below are the original
+pre-hardware design notes, kept for their reasoning. Where they disagree
+with the code, the code and `board_pins_*.h` are right.
 
 ## Why RP2350
 
@@ -148,18 +146,19 @@ project whose SD card really is wired that way.
   deliberately does *not* need the RAM-residency treatment
   `qmi_cs1_sdspi` does).
 - `lib/qmi_cs1_sdspi/` -- the QMI-CS1 SD-over-SPI driver described
-  above.
+  above. Not used by any board.
 - `lib/no-OS-FatFS-SD-SDIO-SPI-RPi-Pico/` -- git submodule; only its
   protocol-agnostic FatFs core (`ff15/source/ff.c`/`ffsystem.c`/
   `ffunicode.c`) is actually compiled in -- its own SD driver
-  (`sd_driver/`) is unused, since the SD card goes through
-  `qmi_cs1_sdspi` instead.
-- `main.c` -- single-core (`stdio_init_all`, `monitor_init_buffer()`,
-  then `monitor_run()`, which never returns) -- see its own comment for
-  why: the MCU is either servicing the bus loop or executing a command,
-  never both at once, so a second core never bought any real
-  concurrency. SD card init is not part of this at all right now -- see
-  the SD card section above.
+  (`sd_driver/`) is unused. The SD card goes through `diskio_sd.c` and
+  `sd_bus.h` instead (the SC18IS602B bridge on the dongles, SPI1 on the
+  card).
+- `main.c` -- both cores: core0 runs `monitor_run()`'s bus loop, which
+  never blocks, and core1 runs `monitor_command_worker()`, which carries
+  out the commands. See its own comment for the details.
+- `keywords.c` -- the keyword executor; `help.c`, `cmd_history.c`,
+  `ble_link.c`, `wifi_link.c`, `ssh_*.c`, `plotter.c`, `screen_watch.c`,
+  `fw_update.c` and the rest are the features behind the keywords.
 
 ## Build targets: the dongles and the internal card (2026-10-09)
 
@@ -200,12 +199,11 @@ are shared. The card's differences are compile definitions set in
 written `#ifndef PC1500_NO_...`, so the dongle -- and pc1500emu's
 ExpansionMock, which compiles `keywords.c` -- defines none of them.
 
-`board_pins_card.h` describes the card **after a data-bus rewire**:
-D0-D7 on GPIO16-23, in order. The bus PIO programs need the address bus,
-the data bus and both triggers in one PIO block's GPIO0-31 window, and the
-schematic as of 2026-10-09 had D3-D7 on GPIO35-39 (`board_pins.h`
-checks this at compile time). The card firmware has been built, not yet
-run on a card.
+`board_pins_card.h` has D0-D7 on GPIO16-23, in order. The bus PIO
+programs need the address bus, the data bus and both triggers in one PIO
+block's GPIO0-31 window (`board_pins.h` checks this at compile time), so
+the card's data bus was rewired on 2026-10-09; before that D3-D7 were on
+GPIO35-39.
 
 ## Building
 
@@ -246,13 +244,12 @@ root points the Pico extension's own `cmakePath`/`ninjaPath`/
 restart) is needed to pick up environment changes made after it was
 opened.
 
-Confirmed working end-to-end: `cmake -G Ninja -B build -S .` then
-`cmake --build build` produces `build/pc1500_expansion_rp2350.uf2`,
-ready to drag onto the board in BOOTSEL mode -- including the full
-monitor loop, `DoCommand()`, and `qmi_cs1_sdspi` module described above
-(a clean build was the extent of verification possible in the session
-that wrote them; see "Pin budget" above for what still needs real
-hardware to confirm).
+`cmake -G Ninja -B build -S .` then `cmake --build build` produces
+`build/pc1500_expansion_rp2350.uf2`, ready to copy onto the board in
+BOOTSEL mode (the other targets as in "Build targets" above). Each build
+also writes the board's `ECUPDATE` file (`ECPICO2W.ECU`, `ECPLUSW.ECU` or
+`ECCARD.ECU`, by `tools/make_ecu.py`), for updating a running board from
+its SD card.
 
 Unlike the PSoC5 side, this is a plain CMake + C project -- no
 proprietary schematic-only files, everything here is directly
