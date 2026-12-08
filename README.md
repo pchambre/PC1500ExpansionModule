@@ -34,7 +34,7 @@ internal card.
 | Folder | What it is | Status |
 |---|---|---|
 | `PC1500-Pico2W-Dongle-no-level-shifters/` | The external dongle (Pocket Pi 1500) for the 60-pin expansion port. Takes a Raspberry Pi Pico 2 W or a Waveshare RP2350B-Plus-W. SD card through an SC18IS602B I2C-to-SPI bridge, two GreenPAKs for bus decode. | Active |
-| `PC1500-RP2354B-BLE-more-RAM/` | The internal card (Pi 1500 Internal Module) for the CE-155/CE-163 socket. RP2354B, BGM220S BLE module, 128K SRAM (RAM expansion, banks, ROM replacement), SD card on SPI, two GreenPAKs. | Active |
+| `PC1500-RP2354B-BLE-more-RAM/` | The internal card (Pocket Pi 1500 Internal Module) for the CE-155/CE-163 socket. RP2354B, BGM220S BLE module, 128K SRAM (RAM expansion, banks, ROM replacement), SD card on SPI, two GreenPAKs. | Active |
 | `PC1500-Pico2W-Dongle/` | The first dongle revision, with level shifters. | Superseded |
 | `PC1500-RP2350B-BLE/`, `PC1500-RP2350B-BLE-no-level-shifters/` | Earlier internal-card designs. | Superseded |
 | `PC1500-ROM-Replacement-Board/` | An EEPROM board that stands in for the PC-1500's own ROM. | Experimental |

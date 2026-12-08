@@ -1,8 +1,8 @@
 # RP2350 firmware for the PC-1500 expansion modules
 
-This is the firmware for every current board: the Pocket Pi 1500 dongle
-(a Pico 2 W or a Waveshare RP2350B-Plus-W) and the Pi 1500 internal card
-(RP2354B with a BGM220S BLE module). It replaced the original PSoC 5
+This is the firmware for every current board: the Pocket Pi 1500 External Module
+(a dongle with a Pico 2 W or a Waveshare RP2350B-Plus-W) and the Pocket Pi
+1500 Internal Module (an RP2354B card with a BGM220S BLE module). It replaced the original PSoC 5
 design, which is kept in the repo for reference only. It runs on real
 hardware on all three boards; see "Build targets" below for how one
 source tree builds each of them.
