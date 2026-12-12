@@ -12,6 +12,7 @@
 #include "mcu_log.h"
 #include "mcu_config.h"
 #include "debug_fwd.h"
+#include "gpio_user_hw.h"
 #ifdef PC1500_TARGET_CARD
 #include "module_link.h"
 #endif
@@ -78,6 +79,7 @@ int main(void) {
     monitor_init_greenpak();
     mcu_config_init(); /* before the log: its size and flags are settings */
     debug_fwd_init(); /* MCONF BLDEBUG: what's printed, to the app too */
+    gpio_user_hw_init(); /* the GP* keywords' pins: all inputs, untouched until used */
 #ifndef PC1500_SD_SPI
     /* before any SD access (none happens until core1's first command); the
      * card's SD is on SPI, no bridge (MCONF BRIDGEINT is stored, unused) */

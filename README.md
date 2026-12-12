@@ -125,6 +125,7 @@ lists every keyword whose name holds that text.
 | Wi-Fi and SSH | `WFSCAN`, `WFCON`, `WFDISC`, `WFSTAT`, `WFCONFIG`, `WFFORGET`, `WFPING`, `SSH`, `SSHKEY`, `SSHFORGET` | Dongles |
 | Flash store | `FLSET`, `FLGET`, `FLRM`, `FLLS`, `FLDF`, `FNSAVE`, `FNLOAD`, `FNCLR`, `STSAVE`, `STLOAD` | All |
 | RAM banks | `BANK`, `BANKSUB`, `BANKRTN` | Card |
+| Spare GPIOs | `GPOUT`, `GPIN`, `GPPULL`, `GPADC`, `GPPWM`, `GPLS` (3.3 V; the dongle's GP28 only with `MCONF BRIDGEINT=0` and `BLDISP=0`) | All |
 | ROM | `ROMVER`, `ROMRPLC` (card only), `STAGE` | All |
 | Module | `ECVER`, `ECINIT`, `ECUPDATE`, `MCONF`, `MLOG`, `MLOGMSG`, `HELP`, `HISTCLR` | All |
 

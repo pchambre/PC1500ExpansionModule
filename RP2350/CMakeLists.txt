@@ -110,6 +110,8 @@ set(FW_COMMON_SOURCES
     zterm.c             # ZIP/1500's console (2026-10-29, zmachine/DESIGN.md): portable
     zterm_session.c     #   and its transcript in flash, kept across POWMAN
     fl_store.c          # the FL store (2026-11-02): named values in flash, FL* keywords
+    gpio_user.c         # the GP* keywords' spare GPIOs (2026-12-09): portable
+    gpio_user_hw.c      #   and their pico-sdk gpio/adc/pwm
     basic_detok.c       # tokenized lines back to text: the history, the screen
     screen.c            # the screen to the app's Screen pane (2026-11-03, MCONF BLDISP): portable
     screen_watch.c      #   and BASIC's text buffers watched on the bus
@@ -246,6 +248,8 @@ target_link_libraries(${FW_TARGET}
     hardware_pio
     hardware_dma
     hardware_flash
+    hardware_adc        # GPADC (gpio_user_hw.c)
+    hardware_pwm        # GPPWM
     pico_flash
     pico_multicore
     pico_low_power      # DORMANT between commands in STAGE RAM mode -- see monitor.c

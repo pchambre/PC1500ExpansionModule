@@ -877,6 +877,32 @@ enum {
 #define EXP_FW_ERR_CRC 7    /* the image isn't what the header says */
 #define EXP_FW_ERR_FLASH 8  /* the MCU's flash wouldn't take it */
 #define EXP_FW_ERR_STATE 9  /* no file open, or nothing staged */
+/* The GP* keywords' pins (2026-12-09, gpio_user.h): the RP2350 GPIOs nothing
+ * else on the board uses, by raw GPIO number. One command, the sub-op at
+ * [0], the GPIO at [1]:
+ * OUT    [0][gpio][level 0/1]: the pin an output, driven.
+ * IN     [1][gpio]: the pin an input (its pull kept). Out: [level].
+ * PULL   [2][gpio][mode]: 0 none, 1 up, 2 down.
+ * PWM    [3][gpio][duty hi][duty lo][freq: 4 bytes BE]: duty in hundredths
+ *        of a percent, 0-10000 (0 = off, the pin back to an input), freq
+ *        10-100000 Hz.
+ * ADC    [4][gpio]: the pin an ADC input. Out: [hi][lo], 0-4095.
+ * LIST   [5]: out: [n][n lines of 26 characters], one per pin on the board's
+ *        list: its mode, level or duty, or "TAKEN" and by what.
+ * ERROR: a pin not on the board's list or taken right now, a value out of
+ * range, ADC on a pin with no ADC channel, or a PWM frequency the slice's
+ * other pin already runs differently (keywords.c: ERROR 19).
+ * FN_GPIN / FN_GPADC: GPIN(pin) / GPADC(pin), functions of one argument, as
+ * FN_SDEOF. */
+#define EXP_COMMAND_GPIO 0x95
+#define EXP_COMMAND_FN_GPIN 0x96
+#define EXP_COMMAND_FN_GPADC 0x97
+#define EXP_GPIO_OUT 0
+#define EXP_GPIO_IN 1
+#define EXP_GPIO_PULL 2
+#define EXP_GPIO_PWM 3
+#define EXP_GPIO_ADC 4
+#define EXP_GPIO_LIST 5
 #define EXP_ROMRPLC_STAGE_BEGIN 0
 #define EXP_ROMRPLC_STAGE_END 1
 

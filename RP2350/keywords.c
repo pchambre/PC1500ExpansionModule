@@ -39,6 +39,7 @@
 #include "pc_exp.h"
 #include "fl_store.h"
 #include "fw_update.h"
+#include "gpio_user.h"
 #include "help.h"
 #include "plotter.h"
 #include "screen.h"
@@ -149,6 +150,12 @@ enum {
     KW_BLPRTC = 0xCF, /* the host prints the console (2026-11-14, BLE_PROTOCOL.md "Paper") */
     KW_BLPRTP = 0xE0, /* ... the plotter's paper */
     KW_BLCLP = 0xE1,  /* ... clears the plotter's paper */
+    /* The spare GPIOs (2026-12-09, gpio_user.h); GPIN and GPADC are
+     * functions (E173/E174) */
+    KW_GPOUT = 0xE3,
+    KW_GPPULL = 0xE4,
+    KW_GPPWM = 0xE5,
+    KW_GPLS = 0xE6,
     /* The CE-150 printer/plotter's keywords (2026-09-30, plotter.h), for
      * when no CE-150 is attached. Eight keep the CE-150's own F0xx codes,
      * which BASIC finds on any module's page (the id is the low byte); the
@@ -2152,6 +2159,7 @@ static uint8_t recv_try(bool first);
 static uint8_t recv_looked_up(void);
 static uint8_t recv_stored(void);
 static uint8_t plotter_keyword(void); /* the CE-150's, after the BLE ones */
+static uint8_t gpio_keyword(void);    /* the GP* keywords, after the CE-150's */
 static uint8_t blpair(void);
 static uint8_t blunpair(void);
 static uint8_t pair_begun(uint8_t status);
@@ -2760,6 +2768,10 @@ static uint8_t begin(void) {
             if (skip() != CR) return error(1);
             return run(EXP_COMMAND_HIST_CLEAR) == EXP_STATUS_SUCCESS ? done() : error(40);
         case KW_HELP: return help();
+        case KW_GPOUT:
+        case KW_GPPULL:
+        case KW_GPPWM:
+        case KW_GPLS: return gpio_keyword();
         case KW_SDSAVE: return sdsave();
         case KW_SDOPEN: return sdopen();
         case KW_SDCLOSE: return sdclose();
@@ -4206,6 +4218,7 @@ static const struct {
     {0xE1DB,"BANK"}, {0xE1DC,"BANKSUB"}, {0xE1DD,"BANKRTN"}, {0xE1DE,"HISTCLR"}, {0xE1DF,"HELP"},
     {0xE1C7,"BLLS"}, {0xE1C8,"BLCD"}, {0xE1C9,"BLPWD"}, {0xE1CA,"BLMKDIR"}, {0xE1CB,"BLRMDIR"},
     {0xE1CC,"BLRM"}, {0xE1CD,"BLCP"}, {0xE1CE,"BLMV"}, {0xE1CF,"BLPRTC"}, {0xE1E0,"BLPRTP"}, {0xE1E1,"BLCLP"},
+    {0xE1E3,"GPOUT"}, {0xE1E4,"GPPULL"}, {0xE1E5,"GPPWM"}, {0xE1E6,"GPLS"}, {0xE173,"GPIN"}, {0xE174,"GPADC"},
     {0xE1C0,"CSIZE"}, {0xE1C1,"GRAPH"}, {0xE1C2,"GLCURSOR"}, {0xE1C3,"LCURSOR"}, {0xE1C4,"SORGN"},
     {0xE1C5,"ROTATE"}, {0xE1C6,"TEXT"},
 };
@@ -5393,6 +5406,135 @@ static uint8_t plotter_keyword(void) {
     return plot_finish();
 }
 
+/* The spare GPIOs (2026-12-09, gpio_user.h; GPIO_KEYWORDS_PLAN.md):
+ * GPOUT pin,v             the pin an output, v 0 or not (1)
+ * GPPULL pin,m            0 no pull, 1 up, 2 down
+ * GPPWM pin,duty[,freq]   duty 0-100 % (two decimals), freq 10-100000 Hz
+ *                         (1000 if none); duty 0: off, the pin an input
+ * GPLS                    browse the board's pins: mode, level, TAKEN
+ * GPIN(pin), GPADC(pin)   functions: the level 0/1 (the pin an input, its
+ *                         pull kept), a 12-bit ADC reading 0-4095
+ * Pins are raw GPIO numbers. ERROR 19 for a pin not on the board's list or
+ * taken (GPLS says by what), a value out of range, GPADC on a pin with no
+ * ADC, or a frequency the PWM slice's other pin runs differently; ERROR 1
+ * for a missing argument or a string. */
+static bool is_zero(const value_t *v) {
+    if (v->literal_number) return v->number == 0;
+    if (v->reg[4] == AR_BINARY) return v->reg[5] == 0 && v->reg[6] == 0;
+    for (int i = 2; i < 7; i++)
+        if (v->reg[i]) return false;
+    return true;
+}
+
+/* A non-negative number up to max/100 as hundredths (digits past the
+ * second decimal truncated). */
+static bool to_hundredths(const value_t *v, uint32_t max, uint32_t *out) {
+    uint64_t n = 0;
+    if (is_string(v)) return false;
+    if (v->literal_number) {
+        n = (uint64_t)v->number * 100u;
+    } else if (v->reg[4] == AR_BINARY) {
+        int16_t b = (int16_t)((v->reg[5] << 8) | v->reg[6]);
+        if (b < 0) return false;
+        n = (uint64_t)b * 100u;
+    } else if (!is_zero(v)) {
+        int8_t exponent = (int8_t)v->reg[0];
+        if (v->reg[1] & 0x80) return false;
+        if (exponent > 9) return false;
+        for (int i = 0; i <= exponent + 2; i++) { /* digit i is worth 10^(exponent - i) */
+            uint8_t pair = i < 10 ? v->reg[2 + i / 2] : 0;
+            n = n * 10 + (i >= 10 ? 0 : (i & 1) ? (pair & 0x0F) : (pair >> 4));
+        }
+    }
+    if (n > max) return false;
+    *out = (uint32_t)n;
+    return true;
+}
+
+static uint8_t gpio_done(void) { return run(EXP_COMMAND_GPIO) == EXP_STATUS_SUCCESS ? done() : error(ERR_RANGE); }
+
+static uint8_t gpls(void) {
+    uint8_t lines[GPIO_USER_MAX_PINS][GPIO_USER_LINE_LEN];
+    static const char summary[] = "3.3V I/O; ADC PINS NOT 5V";
+    W[0] = EXP_GPIO_LIST;
+    if (run(EXP_COMMAND_GPIO) != EXP_STATUS_SUCCESS) return error(40);
+    uint8_t count = W[0] > GPIO_USER_MAX_PINS ? GPIO_USER_MAX_PINS : W[0];
+    memcpy(lines, W + 1, (size_t)count * GPIO_USER_LINE_LEN);
+    W[0] = 0;
+    W[1] = count;
+    for (uint8_t i = 0; i < count; i++) {
+        uint8_t *record = W + 2 + i * EXP_DIR_RECORD_SIZE;
+        memset(record, 0, EXP_DIR_RECORD_SIZE);
+        memcpy(record, lines[i], GPIO_USER_LINE_LEN);
+    }
+    uint8_t *sum = W + 2 + count * EXP_DIR_RECORD_SIZE;
+    memset(sum, ' ', EXP_DIR_SUMMARY_LEN);
+    memcpy(sum, summary, sizeof summary - 1);
+    return browse(0, ST_NONE);
+}
+
+static uint8_t gpio_keyword(void) {
+    const value_t *v;
+    int32_t pin, n, freq = GPIO_USER_PWM_FREQ_DEFAULT;
+    uint32_t duty = 0;
+    uint8_t status;
+    if (kw.id == KW_GPLS) {
+        if (skip() != CR) return error(1);
+        return gpls();
+    }
+    if (!num_arg(0, 255, &pin, &status)) return status;
+    if (skip() != ',') return fail();
+    kw.pos++;
+    switch (kw.id) {
+        case KW_GPOUT:
+            if (!expr(&v)) return fail();
+            if (is_string(v)) return error(1);
+            n = is_zero(v) ? 0 : 1;
+            break;
+        case KW_GPPULL:
+            if (!num_arg(GPIO_USER_PULL_NONE, GPIO_USER_PULL_DOWN, &n, &status)) return status;
+            break;
+        default: /* GPPWM */
+            if (!expr(&v)) return fail();
+            if (is_string(v)) return error(1);
+            if (!to_hundredths(v, GPIO_USER_DUTY_FULL, &duty)) return error(ERR_RANGE);
+            if (skip() == ',') {
+                kw.pos++;
+                if (!num_arg(GPIO_USER_PWM_FREQ_MIN, GPIO_USER_PWM_FREQ_MAX, &freq, &status)) return status;
+            }
+            break;
+    }
+    if (skip() != CR) return fail();
+    W[1] = (uint8_t)pin;
+    if (kw.id == KW_GPPWM) {
+        W[0] = EXP_GPIO_PWM;
+        W[2] = (uint8_t)(duty >> 8);
+        W[3] = (uint8_t)duty;
+        W[4] = (uint8_t)((uint32_t)freq >> 24);
+        W[5] = (uint8_t)((uint32_t)freq >> 16);
+        W[6] = (uint8_t)((uint32_t)freq >> 8);
+        W[7] = (uint8_t)freq;
+    } else {
+        W[0] = kw.id == KW_GPOUT ? EXP_GPIO_OUT : EXP_GPIO_PULL;
+        W[2] = (uint8_t)n;
+    }
+    return gpio_done();
+}
+
+/* GPIN(pin), GPADC(pin): the argument arrives evaluated, as SDEOF's. */
+static uint8_t gpio_fn_value(uint8_t command, uint8_t *error) {
+    value_t v;
+    uint16_t pin;
+    memset(&v, 0, sizeof v);
+    memcpy(v.reg, W, 8);
+    if (!to_uint(&v, 255, &pin)) return (uint8_t)(*error = ERR_RANGE, 0);
+    W[0] = command == EXP_COMMAND_FN_GPIN ? EXP_GPIO_IN : EXP_GPIO_ADC;
+    W[1] = (uint8_t)pin;
+    if (run(EXP_COMMAND_GPIO) != EXP_STATUS_SUCCESS) return (uint8_t)(*error = ERR_RANGE, 0);
+    int_to_decimal(command == EXP_COMMAND_FN_GPIN ? (int16_t)(W[0] ? 1 : 0) : (int16_t)(W[0] << 8 | W[1]), W);
+    return 1;
+}
+
 void kw_reset(void) {
     have_last_load = have_last_bl_load = false;
     memset(&kw, 0, sizeof kw);
@@ -5418,6 +5560,7 @@ uint8_t kw_function(uint8_t command, uint8_t *window, kw_command_fn run_command,
     else if (command == EXP_COMMAND_FN_SDLOF || command == EXP_COMMAND_FN_SDPOS)
         ok = sdlof_sdpos_value(command, &error);
     else if (command == EXP_COMMAND_FN_WFSTAT) ok = wfstat_value(&error);
+    else if (command == EXP_COMMAND_FN_GPIN || command == EXP_COMMAND_FN_GPADC) ok = gpio_fn_value(command, &error);
     W[EXP_FN_ERROR] = error;
     W[EXP_FN_END_OF_KEYWORD] = kw_in_progress() ? 0 : 1; /* the ROM then sends DONE */
     W = saved_w;

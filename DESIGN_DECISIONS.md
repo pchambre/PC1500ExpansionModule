@@ -517,3 +517,39 @@ How it runs:
    checks each, writes the ROM's SUCCESS itself and restarts the chip. It
    never returns to flash code. The PC-1500 resets and the new firmware
    serves its own module ROM (AUTOSTAGE re-stages it).
+
+## The GP* keywords: the spare GPIOs (2026-12-09)
+
+`GPOUT`, `GPIN`, `GPPULL`, `GPADC`, `GPPWM`, `GPLS` (`RP2350/gpio_user.h`).
+The board owner's choices, 2026-12-03:
+
+- **Raw GPIO numbers**, matching the card's TP labels and the datasheet,
+  checked against a per-board list in `gpio_user.c`: the Pico 2 W dongle's
+  GP28; the Plus-W's GPIO24-35, 42 and 43-45; the card's GPIO26 and 44-47.
+  No made-up pin numbering to translate.
+- **ERROR 19** (the CE-150's "out of range", keywords.c `ERR_RANGE`) for a
+  pin not on the list, a listed pin taken right now, a value out of range,
+  `GPADC` on a pin with no ADC, or a PWM frequency the slice's other pin
+  runs differently. ERROR 1 for a missing argument or a string, as every
+  keyword.
+- **A taken pin is refused, and let go when it becomes taken.** The
+  dongle's header pin 34 (GP28, GPIO42 on the Plus-W) is the SD bridge's
+  INT under MCONF BRIDGEINT (on by default) and the screen trigger under
+  BLDISP; with either on it's taken, and `GPLS` says by which. Setting
+  either one gives the pin back as an input, with the pull its owner uses.
+- **Sleep**: a running PWM keeps the MCU awake, because DORMANT stops its
+  clock. A driven output or a pull limits sleep to DORMANT, which keeps
+  the pins; POWMAN's restart would leave them inputs. Input and ADC pins
+  don't affect sleep. A cold MCU start (a PC-1500 power cycle) leaves
+  every pin an input.
+- **A slice clash is an error, not a silent retune.** The two channels of
+  a PWM slice share its counter, so a second pin on the slice must use the
+  first one's frequency. On the Plus-W, GPIO34, 35, 42 and 43 all share
+  slice 9, and 34 and 42 are the same channel: one of each such pair at a
+  time.
+- **PWM range 10-100000 Hz, duty in hundredths of a percent**: below ~9 Hz
+  the 16-bit counter with the largest divider can't go slow enough at
+  150 MHz; above 100 kHz the duty's steps get coarse.
+- **GPIN/GPADC are functions** (E173/E174, the low bytes of BASIC's ATN and
+  COS: one argument), as SDEOF. A pin read by `GPIN` becomes an input,
+  keeping its pull (the plan, 2026-12-03).

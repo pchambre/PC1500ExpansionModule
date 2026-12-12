@@ -1495,6 +1495,35 @@ GRAPH_TABLE_ENTRY:
 	.ascii "GLCURSOR"
 	.dw 0xE1C2
 	.dw CE150_E6_ENTRY
+	; The spare GPIOs (2026-12-09, RP2350/gpio_user.h): GPOUT, GPPULL,
+	; GPPWM, GPLS statements (E1E3-E1E6); GPIN(pin), GPADC(pin) functions of
+	; one argument, as SDEOF (E173/E174, the low bytes of BASIC's ATN/COS).
+	; Markers with bit 4 clear: GRAPH stays the G chain's first entry. No G
+	; name is a prefix of another.
+	.db 0xC5
+	.ascii "GPOUT"
+	.dw 0xE1E3
+	.dw KW_START
+	.db 0xC6
+	.ascii "GPPULL"
+	.dw 0xE1E4
+	.dw KW_START
+	.db 0xC5
+	.ascii "GPPWM"
+	.dw 0xE1E5
+	.dw KW_START
+	.db 0xC4
+	.ascii "GPLS"
+	.dw 0xE1E6
+	.dw KW_START
+	.db 0xC4
+	.ascii "GPIN"
+	.dw 0xE173
+	.dw GPIN_FN
+	.db 0xC5
+	.ascii "GPADC"
+	.dw 0xE174
+	.dw GPADC_FN
 LCURSOR_TABLE_ENTRY:
 	.db 0xD7
 	.ascii "LCURSOR"
@@ -1749,7 +1778,7 @@ ECVER_ROUTINE:
 	sjp KEYSCAN_WAIT
 	vej 0xE2
 ECVER_MSG:
-	.ascii "LH5801 Expansion Card 0.19"   ; exactly 26: a full line
+	.ascii "LH5801 Expansion Card 0.20"   ; exactly 26: a full line
 
 ; ---------------------------------------------------------------------
 ; FNCLR -- zeroes the function-key (reserve) definitions: the 195 bytes
@@ -2459,6 +2488,12 @@ BLKEY_FN_NONE:
 BLKEY_FN_KEY:
 	ldi xh,0xD0
 	jmp 0xD9B6
+GPIN_FN:                       ; GPIN(pin), GPADC(pin) (2026-12-09)
+	ldi a,EXP_COMMAND_FN_GPIN
+	bch FN_CALL
+GPADC_FN:
+	ldi a,EXP_COMMAND_FN_GPADC
+	bch FN_CALL
 SDLOF_FN:
 	ldi a,EXP_COMMAND_FN_SDLOF
 	bch FN_CALL

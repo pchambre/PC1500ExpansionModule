@@ -93,6 +93,7 @@
 #include "history_session.h"
 #include "zterm_session.h"
 #include "fl_store.h"
+#include "gpio_user.h"
 #ifdef PC1500_TARGET_CARD
 #include "kbd_host_module.h"
 #include "module_link.h"
@@ -2598,7 +2599,11 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
         case EXP_COMMAND_FN_BLSTAT:
         case EXP_COMMAND_FN_BLMSGS:
         case EXP_COMMAND_FN_SDEOF:
+        case EXP_COMMAND_FN_SDLOF: /* missing until 2026-12-09: NOT_IMPLEMENTED on hardware */
+        case EXP_COMMAND_FN_SDPOS:
         case EXP_COMMAND_FN_WFSTAT:
+        case EXP_COMMAND_FN_GPIN:
+        case EXP_COMMAND_FN_GPADC:
             /* A keyword used as a BASIC function (2026-09-29). The reply
              * says whether a keyword is running (kw_function(), pc_exp.h);
              * if none is, rom.asm's BLSTAT_FN sends DONE itself once it has
@@ -2629,6 +2634,8 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
                 w[1] = (uint8_t)(v >> 8);
                 w[2] = (uint8_t)v;
             }
+            /* BRIDGEINT/BLDISP may have just taken a GP* pin */
+            if (req == EXP_COMMAND_CONFIG_SET) gpio_user_refresh();
             WriteStatus(buf, ok ? EXP_STATUS_SUCCESS : EXP_STATUS_ERROR);
             break;
         }
@@ -3054,6 +3061,10 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
         case EXP_COMMAND_HELP:
             /* HELP (nested, from keywords.c, 2026-11-10) -- help.h */
             WriteStatus(buf, help_command(&buf[0][0]));
+            break;
+        case EXP_COMMAND_GPIO:
+            /* the GP* keywords' spare GPIOs (2026-12-09) -- gpio_user.h */
+            WriteStatus(buf, gpio_user_command(&buf[0][0]));
             break;
         case EXP_COMMAND_PING_START:
         case EXP_COMMAND_PING_ROUND:
@@ -4542,6 +4553,13 @@ void monitor_run(void) {
             stray_wake = false;
         }
 #endif
+        /* GPPWM (2026-12-09, gpio_user.h): DORMANT stops the PWM's clock, so
+         * no sleep while one runs. (A driven or pulled pin only keeps the
+         * sleep to DORMANT, below.) */
+        if (gpio_user_pwm_running()) {
+            g_sleep_requested = false;
+            stray_wake = false;
+        }
         /* MCONF SLEEPWAIT: stay awake that many ms after DONE, so a program
          * running keywords back to back doesn't pay a DORMANT wake (and a
          * CYW43 re-init) for each one. */
@@ -4576,6 +4594,9 @@ void monitor_run(void) {
                 if (kw_bank_pending()) powman_delay = 0xFFFF;
                 module_link_session_end(); /* MODULE_WAKE low: the module may sleep too */
 #endif
+                /* GPOUT/GPPULL pins (gpio_user.h): DORMANT keeps them as they
+                 * are; POWMAN's restart would leave them inputs */
+                if (gpio_user_holds_pins()) powman_delay = 0xFFFF;
                 if (powman_delay == 0) {
                     RadioDown();
                     PowmanSleep();
