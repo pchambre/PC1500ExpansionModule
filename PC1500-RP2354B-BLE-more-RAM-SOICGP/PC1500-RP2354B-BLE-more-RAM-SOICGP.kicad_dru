@@ -1,0 +1,31 @@
+(version 1)
+
+# JLCPCB multilayer (1 oz, green mask) limits that Board Setup can't express.
+# Source: https://jlcpcb.com/capabilities/pcb-capabilities (read 2026-10-26).
+# Board Setup holds the rest: 0.09 track/space, 0.2 via hole to copper,
+# 0.2 hole to hole, 0.2/0.1 via, 0.2 edge, 1.0/0.15 text, 0.1 mask web.
+
+(rule "JLC pad to track"
+	(constraint clearance (min 0.1mm))
+	(condition "(A.Type == 'Pad' && B.Type == 'Track') || (A.Type == 'Track' && B.Type == 'Pad')"))
+
+(rule "JLC PTH hole to copper"
+	(constraint hole_clearance (min 0.28mm))
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'"))
+
+(rule "JLC inner-layer PTH hole to copper"
+	(layer inner)
+	(constraint hole_clearance (min 0.3mm))
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'"))
+
+(rule "JLC pad hole to pad hole"
+	(constraint hole_to_hole (min 0.45mm))
+	(condition "A.Type == 'Pad' && B.Type == 'Pad'"))
+
+(rule "JLC PTH annular ring"
+	(constraint annular_width (min 0.15mm))
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'"))
+
+(rule "JLC pad to silkscreen"
+	(constraint silk_clearance (min 0.15mm))
+	(condition "A.Type == 'Pad' || B.Type == 'Pad'"))
