@@ -940,8 +940,8 @@ ROM_RESET_REMAP_POLL:
 	.blkb 9
 BOOT_SELFCHECK_ENTRY:  ; ROM_BASE+0x0A -- called as `stx p` (not `sjp`) with
                         ; the return address already pushed by the caller,
-                        ; so a bare RTN is the correct, complete return --
-                        ; see the doc section above for the full convention.
+                        ; so it returns with RTN -- and UH = 2, the scan's
+                        ; pass marker (see STAGE_BOOT_ENTRY).
                         ; 22 bytes budgeted here -- an off-by-one in an
                         ; earlier version of this comment caused a real
                         ; regression: shrinking this entry point's total
@@ -3102,10 +3102,15 @@ MEMCOPY_PV_SWAP_LOOP:
 ; same early exit, from the MCU (keywords.c). And it's skipped altogether
 ; unless MCONF AUTOSTAGE=1 (ROM_GET_MODE's third byte; default 0).
 ;
-; U and Y are saved around the copy: the base ROM's scan loop keeps its
-; page limit in UH across each hook call (E4B7, sec.11) and only restores
-; A/X itself (E118/E11A), while the copy routine uses U/Y as its counters
-; and pointers. Found in pc1500emu: without this, the boot that actually
+; Every exit sets UH = 2. The base ROM's scan keeps its pass marker in UH
+; (2 = the PV-low pages, 1 = the PV-high ones), but loads U with the return
+; address E118H before calling a hook, so the hook has to put it back, as
+; the CE-150's (UH = 2) and the CE-158's (UH = 1) do. Left at E1H, whose
+; bit 0 is set, the scan ends after the PV-low pages (E4C2) and the CE-158's
+; own power-on entry (8000H, PV high) is never called.
+;
+; U and Y are saved around the copy, which uses them as its counters and
+; pointers. Found in pc1500emu: without this, the boot that actually
 ; copied never left the scan loop (spinning at E4B0-E4BC). The copy
 ; routine is SJP'd, not JMP'd, so its boot-mode RTNs land back here --
 ; safe at ROM_BASE+ either way: after success SRAM holds the verified copy,
@@ -3152,6 +3157,7 @@ STAGE_BOOT_ENTRY_DONE:
 STAGE_BOOT_ENTRY_END:
 	sjp EC_DONE
 STAGE_BOOT_ENTRY_NO_MCU:
+	ldi uh,0x02                    ; the scan's pass marker: PV low (see above)
 	rtn
 
 ; "STAGE: OK" and back to BASIC -- the copy routine's own success path. Blanks the line first:
