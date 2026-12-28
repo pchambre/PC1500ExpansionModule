@@ -878,8 +878,8 @@ E4B4: CPA (X)            ; does candidate page:00H hold 55H?
 E4B5: BZS E4CD           ; yes -- early-exit RTN, leaving Carry SET
                         ;    (the CPA comparison's own flag result --
                         ;    this is what E109/E11E's BCR/BCS test)
-E4B7: LDA UH             ; no match -- continue scanning: UH holds a
-                        ;    saved page-counter/limit value
+E4B7: LDA UH             ; no match -- continue scanning: UH holds
+                        ;    the pass marker (2: PV low, 1: PV high)
 E4B8: CPI XH,88
 E4BA: BCR E4C2           ; all 8 pages exhausted, none matched
 E4BC: LDA XH
@@ -898,12 +898,17 @@ sentinel is expected to have real, executable code at **page-base + 0AH**
 (10 bytes past the sentinel — comfortably inside the 32-byte reserved
 header §1 already sets aside before the first-letter index). That code is
 `STX P`-called (not `SJP`), with the return address already pushed onto
-the stack by the caller — so the callee's own plain `RTN` is the complete,
-correct way to return; no special register/flag convention is needed on
-return (the caller immediately re-loads A/X itself at `E118`/`E11A` from
-what *it* saved, not from anything the callee left behind).
-`rom.asm`'s own fix for this: `BOOT_SELFCHECK_ENTRY` at `ROM_BASE+0AH` is
-now a bare `RTN`, unconditionally reporting "self-check passed" — good
+the stack by the caller — so the callee returns with a plain `RTN`. The
+caller re-loads A/X itself at `E118`/`E11A` from what *it* saved, **but the
+callee must set `UH` before returning: `2` if its page answers at `PV` low,
+`1` if at `PV` high.** `UH` is the scan's pass marker, and the call site has
+overwritten it with `E1H` (the high byte of the return address). `E4C2`'s
+`SHR` shifts its bit 0 into Carry: with `UH = E1H` the scan stops after the
+`PV`-low pages and never calls a `PV`-high module such as the CE-158. The
+CE-150's entries return `UH = 2`, the CE-158's `UH = 1`.
+`rom.asm`'s own fix for this: `BOOT_SELFCHECK_ENTRY` at `ROM_BASE+0AH` was
+at first a bare `RTN`, unconditionally reporting "self-check passed" (it is
+now a jump to `STAGE_BOOT_ENTRY`, which returns `UH = 2`) — good
 enough to stop `RESET` corrupting the boot sequence, not a real health
 check. A future revision should replace it with genuine PSoC 5
 communication, `RTN`-ing normally only once that check actually passes.
