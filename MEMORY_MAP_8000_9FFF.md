@@ -201,9 +201,9 @@ STAGE copy routine layout, 0x8400-0x8716:
 | 0x8D39 | `ECVER_ROUTINE` and its message |
 | 0x8D60 | `FNCLR_ROUTINE`; `SD_LIST_BLANK` (26 spaces) at 0x8D72 |
 | 0x8D8C | `CE150_E6_ENTRY` (2026-10-01): the CE-150 stand-in's seven E1C0-E1C6 keywords. With a CE-150 attached (C0H at A000H, 55H at B000H) it runs the CE-150's own routine for E680 + the low nibble, found in its table at B054H; otherwise it falls into `KW_START` |
-| 0x8DC3-0x9447 | Keyword executor (`KW_START`), action handlers, the functions' `FN_CALL`, browse/load/save loops, EC helpers, variable lookup, `MEMCOPY`, STAGE boot entry |
-| 0x9448-0x9762 | The external keyboard's driver (MCONF `BLKBD`, below) |
-| 0x9763-0x9FEF | Free (the image must not pass 0x9FFF; `.org ROM_REGION_END` guards it) |
+| 0x8DC3-0x9449 | Keyword executor (`KW_START`), action handlers, the functions' `FN_CALL`, browse/load/save loops, EC helpers, variable lookup, `MEMCOPY`, STAGE boot entry |
+| 0x944A-0x9764 | The external keyboard's driver (MCONF `BLKBD`, below) |
+| 0x9765-0x9FEF | Free (the image must not pass 0x9FFF; `.org ROM_REGION_END` guards it) |
 | 0x9FF0-0x9FFE | TERM's own glyphs for [ ] ' (HELP's viewer) |
 
 ### Keyword table and keyword addresses
@@ -516,13 +516,13 @@ Keyword arguments:
 | 0x92BD | `EC_WAKE` | Wake the MCU: WAKE until AWAKE, then READY until READY (tight poll, ~3 s timeout per phase, Carry set on timeout) |
 | 0x9349 | `EC_DONE` | Send `DONE` and wait for it to leave BUSY |
 | 0x93CF | `STAGE_BOOT_ENTRY` | Boot hook body: wake; with `BLKBD`, `KBD_BOOT_COPY` first; skip staging if already staged or `AUTOSTAGE` is 0, otherwise run the copy in boot mode; with `BLKBD`, `KBD_ARM`; then `DONE` |
-| 0x940D | `STAGE_SHOW_OK` | Blank the line, show `STAGE: OK`, wait for a key, return (the copy routine's success exit) |
-| 0x9425 | `STAGE_IS_STAGED` | `ROM_GET_MODE` query (clears the AUTOSTAGE and BLKBD bytes first); Carry set if Remap is on and the MCU vouches for the copy |
-| 0x9448 | `KBD_ENTRY` | The keyboard hook's target (via `KBD_HOOK`): `KBD_LOOP` if the loop is there, else ROM1's own E24AH |
-| 0x9456-0x9571 | `KBD_LOOP` | 284 bytes left empty in the image: ROM1's wait loop goes here (see below) |
-| 0x9572 | `KBD_DISPATCH` | Where the loop hands a key to SML_DISPATCH (E366H): OFF goes to the loop's own power-off instead |
-| 0x969E / 0x96B7 / 0x96CE | `KBD_ANY` / `KBD_SCAN` / `KBD_BREAK` | The loop's keyboard reads with the external key added, and the external ON as BREAK |
-| 0x970C / 0x9738 | `KBD_BOOT_COPY` / `KBD_ARM` | Boot: copy ROM1's loop to the MCU (`KBD_INSTALL`); set the hook (785BH/785CH, 79D4H = 55H) if the loop is served |
+| 0x940F | `STAGE_SHOW_OK` | Blank the line, show `STAGE: OK`, wait for a key, return (the copy routine's success exit) |
+| 0x9427 | `STAGE_IS_STAGED` | `ROM_GET_MODE` query (clears the AUTOSTAGE and BLKBD bytes first); Carry set if Remap is on and the MCU vouches for the copy |
+| 0x944A | `KBD_ENTRY` | The keyboard hook's target (via `KBD_HOOK`): `KBD_LOOP` if the loop is there, else ROM1's own E24AH |
+| 0x9458-0x9573 | `KBD_LOOP` | 284 bytes left empty in the image: ROM1's wait loop goes here (see below) |
+| 0x9574 | `KBD_DISPATCH` | Where the loop hands a key to SML_DISPATCH (E366H): OFF goes to the loop's own power-off instead |
+| 0x96A0 / 0x96B9 / 0x96D0 | `KBD_ANY` / `KBD_SCAN` / `KBD_BREAK` | The loop's keyboard reads with the external key added, and the external ON as BREAK |
+| 0x970E / 0x973A | `KBD_BOOT_COPY` / `KBD_ARM` | Boot: copy ROM1's loop to the MCU (`KBD_INSTALL`); set the hook (785BH/785CH, 79D4H = 55H) if the loop is served |
 
 ## The external keyboard's driver
 
