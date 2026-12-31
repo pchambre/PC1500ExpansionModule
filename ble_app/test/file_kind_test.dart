@@ -11,6 +11,13 @@ void main() {
     expect(fileKind(const []), kindBasic); // empty
   });
 
+  test("a CE-158 file is what its header says", () {
+    List<int> file(int type) => [0x01, type, 0x43, 0x4F, 0x4D, ...List.filled(22, 0), ...basic];
+    expect(fileKind(file(0x40)), kindBasic);
+    expect(fileKind(file(0x42)), kindM);
+    expect(fileKind(file(0x40).sublist(0, 26)), kindM); // cut short
+  });
+
   test('an M file is M', () {
     expect(fileKind(const [0x40, 0xC5, 0x00, 0x00, 1, 2, 3]), kindM); // [load][call] + bytes
     expect(fileKind(const [0xFF, 0x42, 0x40, 0xC5, 1, 0xFF, 0x40, 0xC5, 0, 1, 9]), kindM); // banked

@@ -98,6 +98,7 @@ set(FW_COMMON_SOURCES
     fw_update.c         # ECUPDATE's update file (2026-11-19): portable
     plotter.c
     basic_xlate.c
+    ce158_file.c        # program files in the CE-158's format (2026-12-30): portable
     link_secure.c       # the Link's authentication (2026-10-03, BLE_PROTOCOL.md sec.7)
     link_store.c
     kbd_seq.c           # the external keyboard (2026-10-04): its key, and its driver's wait loop

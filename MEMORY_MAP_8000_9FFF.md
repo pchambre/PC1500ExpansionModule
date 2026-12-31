@@ -452,6 +452,10 @@ Keyword arguments:
   card the MCU reads it through first: BASIC when all of it is BASIC's line layout ending in FF,
   else M (by its header). Over BLE the server's `FILE_PUT` kind says (unknown = BASIC). `M`
   still forces an M load, and `M name,addr` an address. No ROM change.
+- Program files are in the CE-158's format (2026-12-30, `RP2350/ce158_file.h`): `SDSAVE`, `BLSAVE`
+  and `BLPUT` write its 27-byte header, and `SDLOAD`, `BLLOAD` and `BLGET` go by it, with or
+  without `M` (type 40H BASIC, 42H machine code, called at its start address unless that's FFFFH
+  or 0; anything else is ERROR 40). A file without one loads as before. No ROM change.
 - `ECVER`: show the expansion ROM version (ROM only, doesn't wake the MCU).
 - `FNCLR`: zero the function-key definitions, the 195 bytes ending just before the BASIC program
   (7865H/7866H) -- for after a crash has corrupted them. ROM only.

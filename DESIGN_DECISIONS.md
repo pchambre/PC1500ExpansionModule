@@ -553,3 +553,40 @@ The board owner's choices, 2026-12-03:
 - **GPIN/GPADC are functions** (E173/E174, the low bytes of BASIC's ATN and
   COS: one argument), as SDEOF. A pin read by `GPIN` becomes an input,
   keeping its pull (the plan, 2026-12-03).
+
+## Program files in the CE-158's format (2026-12-30)
+
+`SDSAVE`, `BLSAVE` and `BLPUT` write what a PC-1500 sends through a CE-158
+with `SETDEV CO` and `CSAVE` or `CSAVE M`: a 27-byte header (type, `COM`,
+name, load address, length - 1, start address), then the bytes, without
+BASIC's final `FFH`. `SDLOAD`, `BLLOAD` and `BLGET` read them. The PC-1500
+build tools (SDCC's `build-lh5801.sh`, the VS Code extension, ZIP's
+`build.ps1`) write the same header. `RP2350/ce158_file.h` has the layout.
+
+- **Why**: a user's CE-158 files, given to `SDLOAD`, were taken for M files
+  with the 4-byte header this module wrote, so their first four bytes
+  became a load address of 0140H or 0142H and a CALL to 434FH ("CO"): a
+  crash. The CE-158's format says what a file is and how long it is.
+- **Old files still load.** The header is looked for first; without it the
+  file is read by the rules above, from its first byte. Firmware before
+  this can't read the new files.
+- **No ROM change.** The ROM's LOAD reads until it gets 0 bytes and its
+  SAVE takes an address range, so the MCU does the rest:
+  `READ_FROM_SD_FILE`'s bytes stop at the header's length and BASIC's `FFH`
+  is added there.
+- **The header decides**, not `M` or a BLE peer's kind: a BASIC file loads
+  as BASIC even with `SDLOAD M`. `M name,addr` loads any file's bytes at
+  `addr`, without the header and without a CALL.
+- **A file shorter than its header says** is ERROR 40. `SDLOAD` without `M`
+  checks before loading anything over the program; `SDLOAD M` and `BLLOAD`
+  find out at the end, and don't CALL.
+- **Reserve memory (41H) and variables (48H)** are ERROR 40: nothing here
+  loads them.
+- **SDLOAD CALLs, the CE-158 jumps.** `CLOAD M` jumps to the start address,
+  with no return address on the stack, so a program that ends in `RTN` (C's
+  `main()` returning, say) works from `SDLOAD M` but can't return to BASIC
+  when a CE-158 loads and starts it.
+- **`--banks=card`'s one file for all banks** keeps its own format (`FFH`
+  `B`): a CE-158 file holds one piece of memory.
+- **A program with no lines** is saved as before, a lone `FFH`: the format
+  has no way to write a length of 0.

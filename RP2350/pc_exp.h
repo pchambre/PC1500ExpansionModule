@@ -810,7 +810,8 @@ enum {
  * INFO: EXP_BUFFER_START_ABS = [flags][CRC-32, 4 bytes BE][name length][name]
  * with the EXP_ROMRPLC_* flags below.
  * LOAD: the name slot at EXP_BUFFER_START_ABS (as OPEN_SD_FILE_READ) is read
- * into the flash slot -- 16384 bytes, or 16388 with an SDSAVE M header.
+ * into the flash slot -- 16384 bytes, or 16411 with SDSAVE M's header
+ * (ce158_file.h), or 16388 with the one it wrote before 2026-12-30.
  * On ERROR the first byte of the window says why (EXP_ROMRPLC_LOAD_*).
  * SET: [flags] -- ENABLED and FROM_RAM saved with the image, nothing
  * switched yet.

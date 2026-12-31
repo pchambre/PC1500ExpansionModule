@@ -37,6 +37,7 @@
 #include "kbd_seq.h"
 #include "mcu_config.h"
 #include "pc_exp.h"
+#include "ce158_file.h"
 #include "fl_store.h"
 #include "fw_update.h"
 #include "gpio_user.h"
@@ -52,6 +53,7 @@
 #define KBD_ROM_LOOP_ADDR 0xE24Au   /* ROM1's wait loop (kbd_seq.h) */
 #define KBD_DESCRIPTOR_ADDR (0x8800u + KBD_DESCRIPTOR_OFFSET)
 #define KBD_HOOK_ADDR 0x880Eu       /* rom.asm KBD_HOOK, ROM_BASE + 0x0E */
+#define BASIC_START_PTR 0x7865
 #define CR 0x0D
 #define FF 0x0C /* form feed: clears the BLE peer's console */
 #define KEY_Y 0x59
@@ -189,6 +191,7 @@ enum {
     ST_RM_CONFIRM,    /* SDRM's Y/N */
     ST_CPMV_CONFIRM,  /* SDCP/SDMV overwrite Y/N */
     ST_SAVE_CONFIRM,  /* SDSAVE overwrite Y/N */
+    ST_SAVE_PTRS,     /* SDSAVE of the BASIC program: its start and end read */
     ST_LOAD_PICK,     /* SDLOAD browse selection */
     ST_PRINT_VALUE,   /* SDPRINT: next value evaluated */
     ST_INPUT_LOOKUP,  /* SDINPUT: variable looked up */
@@ -708,10 +711,14 @@ static uint8_t cpmv(void) {
     return cpmv_run();
 }
 
-/* Opens the staged name and hands the ROM a LOAD. M files start with a
- * 4-byte header: load address, then CALL address (0 = none). An explicit
- * address (SDLOAD M name,addr) overrides the header's and never calls. */
+/* Opens the staged name and hands the ROM a LOAD. Files are in the CE-158's
+ * format (2026-12-30, ce158_file.h: its header says what they are), or the
+ * one written before it: BASIC's bytes alone, or an M file's 4-byte header
+ * -- load address, then CALL address (0 = none) -- and its bytes. An
+ * explicit address (SDLOAD M name,addr) overrides the header's and never
+ * calls. */
 static uint8_t load_opened(void);
+static uint8_t copy_in(uint16_t addr, uint16_t len, uint8_t next);
 static uint8_t show_line(const char *text, uint8_t next);
 static uint8_t bl_browse(uint8_t arg, uint8_t next);
 
@@ -799,9 +806,65 @@ static bool file_is_basic(void) {
     }
 }
 
+/* The CE-158 header at the front of the file just opened, if it has one
+ * (ce158_file.h); without one, what was read is there to be read again.
+ * False with ce158_failed: it couldn't be read (the link dropped, say). */
+static ce158_header_t ce158;
+static bool ce158_failed;
+static bool ce158_look(void) {
+    uint8_t h[CE158_HEADER_LEN];
+    uint16_t n = 0;
+    bool at_end = false;
+    ce158_failed = false;
+    ce158_load_reset();
+    while (n < CE158_HEADER_LEN) {
+        uint16_t got;
+        W[W_LENGTH_PORT] = 0;
+        W[W_LENGTH_PORT + 1] = (uint8_t)(CE158_HEADER_LEN - n);
+        if (run(EXP_COMMAND_READ_FROM_SD_FILE) != EXP_STATUS_SUCCESS) {
+            ce158_failed = true;
+            return false;
+        }
+        got = (uint16_t)((W[W_LENGTH_PORT] << 8) | W[W_LENGTH_PORT + 1]);
+        if (got == 0) {
+            at_end = true;
+            break;
+        }
+        memcpy(h + n, W, got);
+        n = (uint16_t)(n + got);
+    }
+    if (n == CE158_HEADER_LEN && ce158_parse(h, &ce158)) return true;
+    ce158_load_unread(h, n, at_end);
+    return false;
+}
+
+/* Is all the header promises there? Reads it to the end. */
+static bool ce158_whole(void) {
+    ce158_load_limit(ce158.length, false);
+    do {
+        W[W_LENGTH_PORT] = (uint8_t)(EXP_MAX_TRANSFER_LEN >> 8);
+        W[W_LENGTH_PORT + 1] = (uint8_t)EXP_MAX_TRANSFER_LEN;
+        if (run(EXP_COMMAND_READ_FROM_SD_FILE) != EXP_STATUS_SUCCESS) return false;
+    } while ((W[W_LENGTH_PORT] | W[W_LENGTH_PORT + 1]) != 0);
+    return ce158_load_end();
+}
+
 static void bl_full_name(uint8_t *name);
 static uint8_t last_bl_load[NAME_SLOT]; /* bare BLSAVE's name: the last BASIC BLLOAD's, a full path */
 static bool have_last_bl_load;
+static uint8_t opened_name[NAME_SLOT]; /* what open_and_load() opened... */
+static bool opened_named;              /* ...and it's a name to save under again */
+
+/* A BASIC program is being loaded from it: the bare SDSAVE's/BLSAVE's name. */
+static void remember_opened(void) {
+    if (!opened_named) return;
+    if (is_ble()) {
+        memcpy(last_bl_load, opened_name, NAME_SLOT);
+        have_last_bl_load = true;
+    } else {
+        remember_load(opened_name);
+    }
+}
 
 static uint8_t open_and_load(void) {
     uint8_t name[NAME_SLOT];
@@ -814,24 +877,28 @@ static uint8_t open_and_load(void) {
     W[EXP_BLE_FILE_ARGS] = 1; /* FILE_GET routed: the ROM's LOAD reads the peer */
     if (run(is_ble() ? EXP_COMMAND_BLE_FILE_GET : EXP_COMMAND_OPEN_SD_FILE_READ) != EXP_STATUS_SUCCESS)
         return error(40);
+    memcpy(opened_name, name, NAME_SLOT);
+    opened_named = !is_ble() || kw.mode == LOAD_BASIC || kw.mode == LOAD_AUTO; /* (BLLOAD M's isn't a full path) */
     if (kw.mode == LOAD_AUTO) {
-        bool basic;
+        bool basic, whole = true;
         if (is_ble()) {
             basic = W[0] != EXP_BLE_KIND_M; /* the server's kind; unknown (FF) is BASIC, as before */
         } else {
             /* read it through once, then from the start again for the load */
-            basic = file_is_basic();
+            if (ce158_look()) {
+                basic = ce158.type == CE158_BASIC;
+                whole = ce158_whole(); /* nothing is loaded over the program if not */
+            } else {
+                basic = file_is_basic();
+            }
             run(EXP_COMMAND_CLOSE_SD_FILE);
+            if (!whole) return error(40);
             memcpy(W, name, NAME_SLOT);
             if (run(EXP_COMMAND_OPEN_SD_FILE_READ) != EXP_STATUS_SUCCESS) return error(40);
         }
         kw.mode = basic ? LOAD_BASIC : LOAD_M_HEADER;
     }
-    if (is_ble() && kw.mode == LOAD_BASIC) {
-        memcpy(last_bl_load, name, NAME_SLOT);
-        have_last_bl_load = true;
-    }
-    if (!is_ble() && kw.mode == LOAD_BASIC) remember_load(name);
+    if (kw.mode == LOAD_BASIC) remember_opened();
     /* BLE is slower than the card: say so (ST_GET_RECEIVING -> load_opened) */
     if (is_ble()) return show_line("BLLOAD: LOADING...", ST_GET_RECEIVING);
     return load_opened();
@@ -932,10 +999,35 @@ static uint8_t segload_begin(uint16_t call) {
 }
 
 /* The LOAD of a file already open for READ_FROM_SD_FILE (the card, or a
- * routed BLE transfer), as kw.mode says. */
+ * routed BLE transfer): as its CE-158 header says, or without one as
+ * kw.mode does. */
 static uint8_t load_opened(void) {
     uint16_t target = kw.start, call;
     uint8_t flags;
+    if (ce158_look()) {
+        if (kw.mode == LOAD_M_EXPLICIT) { /* whatever it is: its bytes, there */
+            ce158_load_limit(ce158.length, false);
+            return action(EXP_KW_ACTION_LOAD, 0, target, 0, ST_NONE);
+        }
+        if (ce158.type == CE158_MACHINE) {
+            ce158_load_limit(ce158.length, false);
+            call = ce158.last == CE158_NO_START ? 0 : ce158.last;
+            return action(EXP_KW_ACTION_LOAD, call ? EXP_KW_LOAD_CALL : 0, ce158.load, call, ST_NONE);
+        }
+        if (ce158.type != CE158_BASIC) { /* reserve memory, variables */
+            run(EXP_COMMAND_CLOSE_SD_FILE);
+            return error(40);
+        }
+        /* BASIC, even for SDLOAD M or a peer that calls it an M file */
+        if (kw.mode != LOAD_BASIC) {
+            kw.mode = LOAD_BASIC;
+            remember_opened();
+        }
+        ce158_load_limit(ce158.length, true);
+    } else if (ce158_failed) {
+        run(EXP_COMMAND_CLOSE_SD_FILE);
+        return error(40);
+    }
     if (kw.mode == LOAD_BASIC) return action(EXP_KW_ACTION_COPY_IN, 0, CE150_ROM, 1, ST_CE150_ROM);
     W[W_LENGTH_PORT] = 0;
     W[W_LENGTH_PORT + 1] = 4;
@@ -1009,7 +1101,7 @@ static uint8_t load_picked(uint8_t index) {
  * (the Y/N prompt, or ERROR 40). */
 static bool ble_put(uint8_t *out) {
     uint8_t *args = W + EXP_BLE_FILE_ARGS;
-    uint32_t size = kw.mode == SAVE_BASIC ? 0xFFFFFFFFu : (uint32_t)(kw.end - kw.start) + 1u + 4u;
+    uint32_t size = kw.mode == SAVE_BASIC ? 0xFFFFFFFFu : (uint32_t)(kw.end - kw.start) + 1u + CE158_HEADER_LEN;
     memcpy(W, kw.names, NAME_SLOT);
     args[0] = kw.mode == SAVE_BASIC ? EXP_BLE_KIND_BASIC : EXP_BLE_KIND_M;
     args[1] = kw.yflag ? EXP_BLE_FLAG_OVERWRITE : 0;
@@ -1037,25 +1129,43 @@ static uint8_t save_create(void) {
     return save_opened();
 }
 
-/* The SAVE into a file already open for WRITE_TO_SD_FILE (the card, or a
- * routed BLE transfer): the BASIC program, or kw.start..kw.end after the
- * M header. */
-static uint8_t save_opened(void) {
-    if (kw.mode == SAVE_BASIC) { /* with the CE-150's own codes and INKEY$, always (basic_xlate.h) */
-        basic_xlate_begin(BASIC_XLATE_SAVE, BASIC_XLATE_CE150 | BASIC_XLATE_BLKEY);
-        return action(EXP_KW_ACTION_SAVE, EXP_KW_XFER_BASIC, 0, 0, ST_NONE);
-    }
+/* The CE-158 header (ce158_file.h) of what's about to be saved: from..to
+ * inclusive. False, with the file closed, if it couldn't be written. */
+static bool save_header(uint8_t type, uint16_t from, uint16_t to, uint16_t last) {
+    ce158_header_t h;
+    h.type = type;
+    h.load = from;
+    h.length = (uint32_t)(to - from) + 1u;
+    h.last = last;
+    ce158_build(W, &h, kw.names + 2, kw.names[1]);
     W[W_LENGTH_PORT] = 0;
-    W[W_LENGTH_PORT + 1] = 4;
-    W[0] = (uint8_t)(kw.start >> 8);
-    W[1] = (uint8_t)kw.start;
-    W[2] = (uint8_t)(kw.call >> 8);
-    W[3] = (uint8_t)kw.call;
-    if (run(EXP_COMMAND_WRITE_TO_SD_FILE) != EXP_STATUS_SUCCESS) {
-        run(EXP_COMMAND_CLOSE_SD_FILE);
+    W[W_LENGTH_PORT + 1] = CE158_HEADER_LEN;
+    if (run(EXP_COMMAND_WRITE_TO_SD_FILE) == EXP_STATUS_SUCCESS) return true;
+    run(EXP_COMMAND_CLOSE_SD_FILE);
+    return false;
+}
+
+/* The SAVE into a file already open for WRITE_TO_SD_FILE (the card, or a
+ * routed BLE transfer): the BASIC program, once its start and end are here
+ * for the header, or kw.start..kw.end. */
+static uint8_t save_opened(void) {
+    if (kw.mode == SAVE_BASIC) return copy_in(BASIC_START_PTR, 4, ST_SAVE_PTRS);
+    if (!save_header(CE158_MACHINE, kw.start, kw.end, kw.call ? kw.call : CE158_NO_START))
         return is_ble() ? error(40) : done();
-    }
     return action(EXP_KW_ACTION_SAVE, 0, kw.start, kw.end, ST_NONE);
+}
+
+/* The BASIC program's SAVE: its start and end pointers are at window offset
+ * 0, the end's the FFH after the last line, which the format leaves out. A
+ * program with no lines has nothing to put a header on: the FFH alone, as
+ * before. The CE-150's own codes and INKEY$, always (basic_xlate.h). */
+static uint8_t save_basic_sized(void) {
+    uint16_t start = (uint16_t)((W[0] << 8) | W[1]), end = (uint16_t)((W[2] << 8) | W[3]);
+    bool lines = end > start;
+    if (lines && !save_header(CE158_BASIC, start, (uint16_t)(end - 1), end)) return is_ble() ? error(40) : done();
+    basic_xlate_begin(BASIC_XLATE_SAVE, BASIC_XLATE_CE150 | BASIC_XLATE_BLKEY);
+    if (!lines) return action(EXP_KW_ACTION_SAVE, EXP_KW_XFER_BASIC, 0, 0, ST_NONE);
+    return action(EXP_KW_ACTION_SAVE, 0, start, (uint16_t)(end - 1), ST_NONE);
 }
 
 /* Asks before overwriting an existing file unless -Y. */
@@ -1072,8 +1182,8 @@ static uint8_t create_and_write(void) {
 /* SDSAVE                                  the BASIC program, as the last
  *                                         one SDLOAD loaded (ERROR 1 if none)
  * SDSAVE name[,-Y]                        the BASIC program
- * SDSAVE M name,start,end[,call][,-Y]     start..end inclusive, with a
- *                                         [start][call] header */
+ * SDSAVE M name,start,end[,call][,-Y]     start..end inclusive
+ * In the CE-158's format (ce158_file.h). */
 static uint8_t sdsave(void) {
     const value_t *v;
     if (skip() == CR) { /* BLSAVE: as the last BLLOAD (2026-11-13) */
@@ -1291,7 +1401,6 @@ static uint8_t sdskip(void) {
  * was (SDPOS shows how far it got). Not the module's own window. */
 static uint8_t sdread_next(void);
 static uint8_t sdwrite_chunk_next(void);
-static uint8_t copy_in(uint16_t addr, uint16_t len, uint8_t next);
 static uint8_t copy_out(uint16_t addr, uint16_t len, uint8_t next);
 
 static uint8_t sdread_sdwrite(void) {
@@ -1530,8 +1639,6 @@ static uint8_t romrplc_checked(void) {
  * that is. Read 1K at a time with COPY_IN. Checksums from the dumps in
  * Documents/PC1500 (S1500ROM.BIN, PC-1500.ROM, ROM1.BIN); no A02 dump is
  * known yet -- add it here when one turns up. */
-static uint8_t copy_in(uint16_t addr, uint16_t len, uint8_t next);
-
 #define ROMVER_BASE 0xC000u
 #define ROMVER_CHUNK 1024u
 #define ROMVER_CHUNKS 16u
@@ -1896,7 +2003,6 @@ static uint8_t mconf(void) {
 
 #define STORE_DATA 256
 #define FN_KEYS_LEN 195 /* ending just before the BASIC program (FNCLR in rom.asm) */
-#define BASIC_START_PTR 0x7865
 #define STATE_CHUNK 1024
 #define STATE_FINAL_A 30  /* 7800H: the stack page -- and 7C00H, which */
 #define STATE_FINAL_B 31  /* mirrors it on a base PC-1500: both via RESTORE */
@@ -2895,6 +3001,7 @@ static uint8_t resume(uint8_t step, uint8_t answer) {
             if (answer != KEY_Y) return done();
             kw.yflag = true; /* BLSAVE asks the peer again, now to overwrite */
             return save_create();
+        case ST_SAVE_PTRS: return save_basic_sized();
         case ST_LOAD_PICK: return load_picked(answer);
         case ST_BL_LOAD_PICK: return bl_load_picked(answer);
         case ST_BL_GET_PICK: return bl_get_picked(answer);
@@ -3535,7 +3642,7 @@ static void put_close_card(void) {
 }
 
 /* BLPUT                     the BASIC program
- * BLPUT M start,end[,call]  memory, with SDSAVE M's [start][call] header
+ * BLPUT M start,end[,call]  memory, with SDSAVE M's header
  * BLPUT SD name             a file from the card, sent as BASIC...
  * BLPUT SD M name           ...or as an M file (the card doesn't say which)
  * The receiver's BLGET says where it goes; the offer's name is the file's
@@ -3565,7 +3672,7 @@ static uint8_t blput(void) {
         }
         if (skip() != CR) return fail();
         kind = EXP_BLE_KIND_M;
-        size = (uint32_t)(kw.end - kw.start) + 1u + 4u;
+        size = (uint32_t)(kw.end - kw.start) + 1u + CE158_HEADER_LEN;
         kw.mode = SAVE_M;
     } else {
         return error(1);
@@ -5577,6 +5684,8 @@ uint8_t kw_command(uint8_t command, uint8_t *window, kw_command_fn run_command, 
     if (command == EXP_COMMAND_KEYWORD) {
         if (window[0] != TOKEN_HIGH && !(window[0] == TOKEN_CE150 && window[1] >= KW_COLOR && window[1] <= KW_TEST))
             return EXP_STATUS_ERROR;
+        ce158_load_reset(); /* a load cut short left it on, say */
+        opened_named = false;
         kw.id = window[1];
         memcpy(kw.src, window + 2, EXP_KW_LINE_LEN);
         kw.stmt_len = W[W_ACTION + EXP_KW_END] = detokenize(window + 2);

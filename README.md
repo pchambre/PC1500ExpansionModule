@@ -153,6 +153,11 @@ with DEF and the up and down arrows (`MCONF HISTORY`).
   BASIC and anything else as machine code at its header's address. `M`
   forces a machine-code load, and `M name,addr` loads it at an address of
   your own. On the card, a banked program's file loads each of its banks.
+- **Program files are in the CE-158's format.** `SDSAVE`, `BLSAVE` and
+  `BLPUT` write what `CSAVE` and `CSAVE M` send through a CE-158: a 27-byte
+  header, then the program. `SDLOAD`, `BLLOAD` and `BLGET` read those files,
+  and the ones earlier firmware saved. Earlier firmware can't read the new
+  ones.
 - **BASIC loads and saves follow the program area's real start** (7865H),
   so they work with any RAM module installed.
 - **Errors:** a missing or malformed argument gives `ERROR 1`; a missing

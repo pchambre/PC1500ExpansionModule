@@ -101,6 +101,7 @@
 #endif
 #include "pico/stdio_usb.h"
 #include "basic_xlate.h"
+#include "ce158_file.h"
 #include "mcu_config.h"
 #include "mcu_store.h"
 #include "flash_layout.h"
@@ -697,6 +698,7 @@ static uint8_t g_stage_home_v;
 static uint8_t g_stage_next, g_stage_checked;
 static bool g_stage_bad;
 #endif
+
 
 void monitor_init_greenpak(void) {
     greenpak_i2c_init(&g_greenpak_bus);
@@ -1505,6 +1507,25 @@ static bool FlWrite(void *ctx, uint32_t offset, const uint8_t *data, uint32_t le
 static const fl_flash_t kFlFlash = {NULL, FlRead, FlErase, FlWrite};
 
 const fl_flash_t *monitor_fl_flash(void) { return &kFlFlash; }
+
+/* READ_FROM_SD_FILE's own read, as ce158_load_read() takes it: up to the
+ * length port's count from the file open for reading, on the card or
+ * routed from the BLE peer, and the count read back in the port. */
+static uint8_t ReadOpenFile(void *ctx) {
+    uint8_t (*buf)[256] = ctx;
+    uint8_t *port = &buf[EXP_LENGTH_PORT_PAGE][EXP_LENGTH_PORT_ADDRESS];
+    uint16_t requestLen = (uint16_t)((port[0] << 8) | port[1]);
+    UINT bytesRead = 0;
+    if (ble_link_transfer_open()) /* BLLOAD: from the BLE peer */
+        return ble_link_command(EXP_COMMAND_READ_FROM_SD_FILE, &buf[0][0]);
+    if (!currentFileOpen || currentFileStatus != EXP_SD_FILE_STATUS_OPEN_READ) return EXP_STATUS_ERROR;
+    if (requestLen == 0 || requestLen > EXP_MAX_TRANSFER_LEN) return EXP_STATUS_ERROR;
+    WriteStatus(buf, EXP_STATUS_BUSY);
+    f_read(&currentFile, &buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS], requestLen, &bytesRead);
+    port[0] = (uint8_t)(bytesRead >> 8);
+    port[1] = (uint8_t)bytesRead;
+    return EXP_STATUS_SUCCESS;
+}
 
 static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
     WriteStatus(buf, EXP_STATUS_BUSY);
@@ -2834,10 +2855,12 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
                 if (f_open(&f, fsName, FA_READ) != FR_OK) why = EXP_ROMRPLC_LOAD_OPEN;
             }
             if (!why) {
-                /* 16388 = an SDSAVE M dump of C000H-FFFFH: its 4-byte header first */
-                FSIZE_t size = f_size(&f);
-                if (size != ROMRPLC_IMAGE_SIZE && size != ROMRPLC_IMAGE_SIZE + 4) why = EXP_ROMRPLC_LOAD_SIZE;
-                else if ((size != ROMRPLC_IMAGE_SIZE && f_lseek(&f, 4) != FR_OK) ||
+                /* or an SDSAVE M dump of C000H-FFFFH, its header first: the
+                 * CE-158's (ce158_file.h), or 4 bytes from before that */
+                FSIZE_t size = f_size(&f), skip = size - ROMRPLC_IMAGE_SIZE;
+                if (size < ROMRPLC_IMAGE_SIZE || (skip != 0 && skip != 4 && skip != CE158_HEADER_LEN))
+                    why = EXP_ROMRPLC_LOAD_SIZE;
+                else if ((skip != 0 && f_lseek(&f, skip) != FR_OK) ||
                          f_read(&f, BASEROM_SERVE, ROMRPLC_IMAGE_SIZE, &got) != FR_OK || got != ROMRPLC_IMAGE_SIZE)
                     why = EXP_ROMRPLC_LOAD_READ;
                 f_close(&f);
@@ -3113,33 +3136,15 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
             break;
         }
         case EXP_COMMAND_READ_FROM_SD_FILE: {
-            if (ble_link_transfer_open()) { /* BLLOAD: from the BLE peer */
-                uint8_t status = ble_link_command(req, &buf[0][0]);
-                if (status == EXP_STATUS_SUCCESS) TranslateRead(buf);
-                WriteStatus(buf, status);
-                break;
-            }
-            if (!currentFileOpen || currentFileStatus != EXP_SD_FILE_STATUS_OPEN_READ) {
-                WriteStatus(buf, EXP_STATUS_ERROR);
-                break;
-            }
-            WriteStatus(buf, EXP_STATUS_BUSY);
-            uint16_t requestLen = (buf[EXP_LENGTH_PORT_PAGE][EXP_LENGTH_PORT_ADDRESS] << 8) +
-                                   buf[EXP_LENGTH_PORT_PAGE][EXP_LENGTH_PORT_ADDRESS + 1];
-            if (requestLen == 0 || requestLen > EXP_MAX_TRANSFER_LEN) {
-                WriteStatus(buf, EXP_STATUS_ERROR);
-                break;
-            }
-            uint8_t *readDest = &buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS];
-            UINT bytesRead = 0;
-            f_read(&currentFile, readDest, requestLen, &bytesRead);
-            buf[EXP_LENGTH_PORT_PAGE][EXP_LENGTH_PORT_ADDRESS] = (uint8_t)(bytesRead >> 8);
-            buf[EXP_LENGTH_PORT_PAGE][EXP_LENGTH_PORT_ADDRESS + 1] = (uint8_t)(bytesRead & 255);
-            TranslateRead(buf);
-            WriteStatus(buf, EXP_STATUS_SUCCESS);
+            /* through ce158_file.h, which ends a CE-158 file at its length */
+            uint8_t status = ce158_load_read(&buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS],
+                                             &buf[EXP_LENGTH_PORT_PAGE][EXP_LENGTH_PORT_ADDRESS], ReadOpenFile, buf);
+            if (status == EXP_STATUS_SUCCESS) TranslateRead(buf);
+            WriteStatus(buf, status);
             break;
         }
         case EXP_COMMAND_CLOSE_SD_FILE: {
+            bool whole = ce158_load_end(); /* false: a CE-158 file shorter than its header says */
             if (basic_xlate_mode() == BASIC_XLATE_SAVE) { /* a byte still held back: write it first */
                 uint8_t *d = &buf[EXP_BUFFER_START_PAGE][EXP_BUFFER_START_ADDRESS];
                 if (basic_xlate_flush(d)) {
@@ -3156,7 +3161,8 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
             }
             basic_xlate_end();
             if (ble_link_transfer_open()) { /* SUCCESS only if the whole file moved */
-                WriteStatus(buf, ble_link_command(req, &buf[0][0]));
+                uint8_t status = ble_link_command(req, &buf[0][0]);
+                WriteStatus(buf, whole ? status : EXP_STATUS_ERROR);
                 break;
             }
             if (!currentFileOpen || currentFileStatus == EXP_SD_FILE_STATUS_CLOSED) break;
@@ -3165,7 +3171,7 @@ static void DoCommand(uint8_t req, uint8_t buf[16][256]) {
             if (result == FR_OK) {
                 currentFileOpen = false;
                 currentFileStatus = EXP_SD_FILE_STATUS_CLOSED;
-                WriteStatus(buf, EXP_STATUS_SUCCESS);
+                WriteStatus(buf, whole ? EXP_STATUS_SUCCESS : EXP_STATUS_ERROR);
                 LongToBuffer(buf, EXP_BUFFER_START_PAGE, EXP_BUFFER_START_ADDRESS, fileEnd);
                 fileEnd = 0;
             } else {
@@ -3931,6 +3937,7 @@ static void BusServeRestart(void) {
     pio_set_sm_mask_enabled(pio0, READ_SERVE_SM_MASK, true);
     pio_set_sm_mask_enabled(pio1, WRITE_SERVE_SM_MASK, true);
 }
+
 
 /* Brings the bus-serving PIO path fully live: GPIO init, then both PIO
  * setups. Split out of monitor_run() (2026-09-28) so main() can call it

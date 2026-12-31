@@ -1,10 +1,11 @@
 # build.ps1 -- assembles zip.asm into ZIP, an M file for SDLOAD M "ZIP".
 #
 # Same toolchain as the ROM (rom/build.ps1): sdaslh5801 -> sdld -> makebin.
-# The M file is the 4-byte header keywords.c's SDLOAD M reads (load
-# address, then CALL address, both high byte first), then the code from
-# LOADORG to ZIPEND. The CALL address is LOADORG: its first instruction
-# jumps to INIT.
+# The M file is in the CE-158's format (RP2350/ce158_file.h): a 27-byte
+# header -- 01H, 42H, "COM", the name in 16 bytes, then load address,
+# length - 1 and start address, high byte first -- then the code from
+# LOADORG to ZIPEND. The start address, which SDLOAD M CALLs, is LOADORG:
+# its first instruction jumps to INIT.
 
 $ErrorActionPreference = "Stop"
 
@@ -48,7 +49,14 @@ try {
     & $makebin -p -s 0x10000 -o $org zip.ihx zip.bin
     if ($LASTEXITCODE -ne 0) { throw "makebin failed (exit $LASTEXITCODE)" }
     $code = [IO.File]::ReadAllBytes("$PSScriptRoot\zip.bin")[0..($end - $org - 1)]
-    $hdr = [byte[]]@(($org -shr 8), ($org -band 0xFF), ($org -shr 8), ($org -band 0xFF))
+    $hdr = [byte[]]::new(27)
+    [Text.Encoding]::ASCII.GetBytes("$([char]1)BCOMZIP").CopyTo($hdr, 0)
+    $at = 0x15
+    foreach ($word in $org, ($end - $org - 1), $org) {
+        $hdr[$at] = $word -shr 8
+        $hdr[$at + 1] = $word -band 0xFF
+        $at += 2
+    }
     [IO.File]::WriteAllBytes("$PSScriptRoot\ZIP", $hdr + $code)
     Write-Host ("ZIP: {0:X4}H-{1:X4}H, {2} bytes; start-up {0:X4}H-{3:X4}H, swap pages once the game runs" -f $org, ($end - 1), ($end - $org), ($initEnd - 1))
 } finally {

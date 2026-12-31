@@ -151,18 +151,26 @@ support is answered `ERR UNSUPPORTED`, and the connector disconnects. The
 ### Files
 
 A file's bytes are exactly what `SDSAVE` writes to the SD card, so files move
-between the SD card and the app unchanged:
-- `kind` 0 (BASIC): BASIC's tokenized program, as it is in RAM.
-- `kind` 1 (M): the 4-byte header `[load hi][load lo][call hi][call lo]`
-  (call 0 = none), then the memory bytes.
+between the SD card and the app unchanged. Since 2026-12-30 that's the
+CE-158's format (`ce158_file.h`): a 27-byte header, high byte first --
+`01H`, type, `COM`, the name in 16 bytes filled up with `00H`, load address,
+length - 1, start address -- then the bytes.
+- `kind` 0 (BASIC): type `40H`, then BASIC's tokenized program without its
+  final `FFH`. Before: the program as it is in RAM, `FFH` included, and no
+  header.
+- `kind` 1 (M): type `42H` (start `FFFFH` = none), then the memory bytes.
+  Before: `[load hi][load lo][call hi][call lo]` (call 0 = none), then the
+  bytes.
 - `kind` 0xFF: unknown (a server returning a file whose kind it didn't
   record). The loading keyword decides from its own flags, as `SDLOAD` does.
 
 A server answering `FILE_GET` should give the kind it finds in the file
-(2026-11-16): 0 when the whole file is BASIC's line layout --
+(2026-11-16): by the CE-158 header if there is one (0 for type `40H`, else
+1), and without one 0 when the whole file is BASIC's line layout --
 `[number hi][lo][length][length bytes, the last 0DH]`, numbers above 0 and
 rising, then `FFH` as the last byte -- otherwise 1. `BLLOAD` without `M`
-loads by it (0xFF as BASIC); `BLLOAD M` ignores it.
+loads by it (0xFF as BASIC); `BLLOAD M` ignores it. A file with a CE-158
+header loads as the header says, whatever the kind.
 
 `name`: up to 40 characters. Since 2026-11-13 it's a path in the server's
 folders ("Host folders" below), taken as typed: no 8.3 rule and no

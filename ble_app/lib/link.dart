@@ -46,8 +46,13 @@ const sizeUnknown = 0xFFFFFFFF;
 /// it is BASIC's line layout -- [number hi][lo][length][length bytes, the
 /// last CR], numbers above 0 and rising, then FF as its last byte -- or
 /// it's empty; anything else is M (its [load][call] header, or a banked
-/// one's FF 'B', breaks the layout). As keywords.c's file_is_basic().
+/// one's FF 'B', breaks the layout). A file in the CE-158's format is what
+/// its header says (2026-12-30, ce158_file.h): type 40H is BASIC. As
+/// keywords.c's.
 int fileKind(List<int> b) {
+  if (b.length >= 27 && b[0] == 0x01 && b[2] == 0x43 && b[3] == 0x4F && b[4] == 0x4D) {
+    return b[1] == 0x40 ? kindBasic : kindM;
+  }
   var i = 0, prev = 0;
   while (i < b.length) {
     if (b[i] == 0xFF) return i == b.length - 1 ? kindBasic : kindM;
